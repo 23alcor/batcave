@@ -12,9 +12,9 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     method: opts.method || 'GET',
-    headers: { 'content-type': 'application/json' },
+    headers: opts.body instanceof FormData ? {} : { 'content-type': 'application/json' },
     credentials: 'same-origin',
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
+    body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
   });
   if (res.status === 401) {
     location.href = '/login' + (location.hash ? '#' + location.hash.slice(1) : '');
@@ -830,7 +830,9 @@ async function viewSessions(view) {
     <header class="head"><div><h1>Sessions</h1><div class="sub">Transcripts of work and study sessions, summarized and sent to your notes</div></div></header>
     <section class="card"><details${n('new,summarizing,ready,filed,error,dismissed') ? '' : ' open'}><summary class="card-head" style="cursor:pointer;margin:0"><h2>Add a transcript</h2></summary>
       <form data-form="add-transcript"><label class="sr" for="ts-text">Transcript</label>
-        <textarea id="ts-text" class="input ts-text" name="transcript" placeholder="Paste a chat or session transcript…" required></textarea>
+        <textarea id="ts-text" class="input ts-text" name="transcript" placeholder="Paste a chat or session transcript, or choose a document below…"></textarea>
+        <label for="ts-file">Document (optional)</label><input id="ts-file" class="input" type="file" name="file" accept=".doc,.docx,.pdf" aria-describedby="ts-file-help">
+        <p id="ts-file-help" class="muted">Word (.doc, .docx) or PDF, up to 10 MB. PDFs need selectable text. Add a document or paste a transcript.</p>
         <div class="form-row"><label class="sr" for="ts-title">Title</label><input id="ts-title" class="input" name="title" maxlength="120" placeholder="Title (optional)">
           <label class="sr" for="ts-target">Note</label><select id="ts-target" class="input" name="target" style="flex:0 1 260px"><option value="">Let ${esc(CFG.assistant)} pick the note</option>${targets.map((x) => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('')}</select>
           <button class="btn primary">Send</button></div></form>
@@ -1105,7 +1107,11 @@ document.addEventListener('submit', async (ev) => {
       const button = $('button', form);
       button.disabled = true;
       try {
-        const r = await api('/api/transcripts', { method: 'POST', body: { transcript: f.transcript, title: f.title || undefined, target: f.target || undefined } });
+        const data = new FormData(form);
+        if (!f.file?.size) data.delete('file');
+        if (!f.transcript.trim() && !data.has('file')) throw new Error('Paste a transcript or choose a document.');
+        if (f.file?.size > 10_000_000) throw new Error('Documents must be 10 MB or smaller.');
+        const r = await api('/api/transcripts', { method: 'POST', body: data });
         const set = (status) => api('/api/transcripts/' + r.id, { method: 'PATCH', body: { status } });
         remember('Sent. Summarizing…', () => set('dismissed'), () => set('restore'));
         state.tsFilter = 'all';
@@ -1965,10 +1971,24 @@ $('#tk-form').addEventListener('submit', async (ev) => {
   if (fromList) { await refreshDash(); await render(); }
   else { await reloadWeek(); refreshDash().catch(() => {}); }
 });
-$('#tk-pop').addEventListener('click', (ev) => {
+$('#tk-pop').addEventListener('click', async (ev) => {
   const b = ev.target.closest('[data-tkp]');
   if (!b || !tkEditing) return;
   if (b.dataset.tkp === 'close') return closeTaskEditor();
+  if (b.dataset.tkp === 'delete') {
+    const { t, fromList } = tkEditing;
+    if (b.disabled || !confirm(`Permanently delete "${t.title}"? This cannot be undone.`)) return;
+    b.disabled = true;
+    try {
+      await api('/api/tasks/' + t.id, { method: 'DELETE' });
+      if (tkEditing?.t.id === t.id) closeTaskEditor();
+      toast('Task deleted');
+      if (fromList) { await refreshDash(); await render(); }
+      else { await reloadWeek(); refreshDash().catch(() => {}); }
+    } catch (err) { toast(err.message); }
+    finally { b.disabled = false; }
+    return;
+  }
   if (b.dataset.tkp === 'done') {
     const { t, anchor } = tkEditing;
     closeTaskEditor();
