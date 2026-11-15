@@ -117,21 +117,14 @@ async function openTasks(env) {
 }
 
 // ---------- API: dashboard ----------
-export function habitStreaks(habits, checks, today) {
-  const history = new Map(habits.map((h) => [h.id, []]));
-  for (const c of checks) if (c.day <= today) history.get(c.habit_id)?.push(c.day);
-  return habits.map((h) => {
-    let run = 0, best = 0, last = null;
-    for (const day of history.get(h.id).sort()) {
-      if (day === last) continue;
-      run = last && addDays(last, 1) === day ? run + 1 : 1;
-      best = Math.max(best, run);
-      last = day;
-    }
-    // Today is still in progress; yesterday's run stays alive until midnight.
-    const current = last === today || last === addDays(today, -1) ? run : 0;
-    return { ...h, streak: current, bestStreak: best };
-  });
+export function dailyHabitStreak(habits, checks, today) {
+  if (!habits.length) return 0;
+  const completed = new Set(checks.map((c) => c.habit_id + '|' + c.day));
+  const allDone = (day) => habits.every((h) => completed.has(h.id + '|' + day));
+  // Today remains open until midnight; only fully completed days extend the streak.
+  let day = allDone(today) ? today : addDays(today, -1), streak = 0;
+  while (allDone(day)) { streak++; day = addDays(day, -1); }
+  return streak;
 }
 
 async function dashboard(env) {
@@ -172,7 +165,7 @@ async function dashboard(env) {
     `SELECT c.habit_id, c.day FROM habit_checks c JOIN habits h ON h.id = c.habit_id
      WHERE h.active = 1 AND h.cadence = 'daily' AND c.day <= ?1`
   ).bind(today).all();
-  const habits = habitStreaks(allHabits.filter((h) => h.cadence !== 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.done })), habitChecks, today);
+  const habits = allHabits.filter((h) => h.cadence !== 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.done }));
   const weekly = allHabits.filter((h) => h.cadence === 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.week_day ? 1 : 0, done_day: h.week_day || null }));
   const { results: vehicles } = await env.DB.prepare('SELECT id, name, plate, mileage FROM vehicles ORDER BY name').all();
   const counts = await (await wishlistDB(env)).prepare(
@@ -185,7 +178,7 @@ async function dashboard(env) {
     now, kpis: { ...k, due: k.overdue + k.today, overdueDelta: k.overdue - overdueYesterday, inbox: inbox.length },
     oldestOverdue: overdue[0] ? { title: overdue[0].title, project: overdue[0].project, days: daysBetween(overdue[0].due_at.slice(0, 10), today) } : null,
     nextSoon: soon[0] ? { title: soon[0].title, due_at: soon[0].due_at } : null,
-    focus, projects: projects.filter((p) => p.open > 0), allProjects: projects, habits, weekly, weekStart: ws, vehicles, counts,
+    focus, projects: projects.filter((p) => p.open > 0), allProjects: projects, habits, habitStreak: dailyHabitStreak(habits, habitChecks, today), weekly, weekStart: ws, vehicles, counts,
     due: { overdue: overdue.slice(0, 8).map(slim), today: dueToday.slice(0, 8).map(slim), soon: soon.slice(0, 8).map(slim) },
     layout: cleanLayout(safeJson(layoutRow?.value)),
   };
@@ -258,6 +251,13 @@ async function listTasks(env, url) {
   const today = localNow().date;
   const view = url.searchParams.get('view') || 'open';
   const project = url.searchParams.get('project');
+  if (view === 'done' || view === 'deleted') {
+    const { results } = await env.DB.prepare(
+      `SELECT t.*, COALESCE(p.short_name, p.name, 'Other') AS project FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+       WHERE t.status = ?1 ${project ? 'AND t.project_id = ?2' : ''} ORDER BY ${view === 'done' ? 't.done_at' : 't.updated_at'} DESC, t.id`
+    ).bind(view, ...(project ? [project] : [])).all();
+    return { today, tasks: results };
+  }
   let rows = await openTasks(env);
   if (view === 'inbox') rows = rows.filter((t) => t.kind === 'inbox');
   else rows = rows.filter((t) => t.kind === 'task');
@@ -265,7 +265,7 @@ async function listTasks(env, url) {
   for (const t of rows) { t.bucket = bucket(t, today); t.days = t.due_at ? daysBetween(today, t.due_at.slice(0, 10)) : null; }
   if (['overdue', 'today', 'soon', 'later', 'tbd', 'nodate'].includes(view)) rows = rows.filter((t) => t.bucket === view);
   if (url.searchParams.get('include') === 'done') {
-    const { results } = await env.DB.prepare(`SELECT t.*, COALESCE(p.short_name, p.name, 'Other') AS project FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.status = 'done' ${project ? 'AND t.project_id = ?1' : ''} ORDER BY t.done_at DESC LIMIT 50`).bind(...(project ? [project] : [])).all();
+    const { results } = await env.DB.prepare(`SELECT t.*, COALESCE(p.short_name, p.name, 'Other') AS project FROM tasks t LEFT JOIN projects p ON p.id = t.project_id WHERE t.status = 'done' ${project ? 'AND t.project_id = ?1' : ''} ORDER BY t.done_at DESC`).bind(...(project ? [project] : [])).all();
     return { today, tasks: rows, done: results };
   }
   return { today, tasks: rows };
@@ -288,8 +288,9 @@ async function updateTask(env, id, b) {
   if ('notes' in b) add('notes', str(b.notes, 4000) || null);
   if ('kind' in b && ['task', 'inbox'].includes(b.kind)) add('kind', b.kind);
   if ('status' in b) {
-    if (!['open', 'done', 'cancelled'].includes(b.status)) return bad('bad status');
-    add('status', b.status); add('done_at', b.status === 'done' ? new Date().toISOString() : null);
+    if (!['open', 'done', 'cancelled', 'deleted'].includes(b.status)) return bad('bad status');
+    add('status', b.status);
+    if (b.status !== 'deleted') add('done_at', b.status === 'done' ? new Date().toISOString() : null);
   }
   if (!sets.length) return bad('nothing to update');
   add('updated_at', new Date().toISOString());
@@ -589,7 +590,7 @@ async function api(req, env, url, ctx) {
   if (path === '/api/tasks' && m === 'POST') return createTask(env, await body(req));
   if ((match = path.match(/^\/api\/tasks\/([\w-]+)$/))) {
     if (m === 'PATCH') return updateTask(env, match[1], await body(req));
-    if (m === 'DELETE') { await env.DB.prepare('DELETE FROM tasks WHERE id = ?1').bind(match[1]).run(); return json({ ok: true }); }
+    if (m === 'DELETE') return updateTask(env, match[1], { status: 'deleted' });
   }
   if (path === '/api/projects' && m === 'GET') { const d = await dashboard(env); return json({ projects: d.allProjects }); }
   if (path === '/api/projects' && m === 'POST') return createProject(env, await body(req));

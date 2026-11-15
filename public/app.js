@@ -245,16 +245,15 @@ function taskRow(t) {
     <span class="grow">${esc(t.title)}${t.project ? `<span class="meta">${esc(t.project)}</span>` : ''}</span>
     <span class="when ${wn.cls}">${esc(wn.text)}</span><button class="btn small" data-action="task-edit" data-id="${esc(t.id)}">Edit</button></div>`;
 }
-function habitsHtml(habits, title = 'Daily', weekly = null) {
+function habitsHtml(habits, title = 'Daily', weekly = null, streak = 0) {
   const done = habits.filter((h) => h.done).length;
   return `<section class="card"><div class="card-head"><h2>${esc(title)}</h2><span class="muted">${done} of ${habits.length}</span></div>
     <div class="chips">${habits.map((h) => `<label class="chip${h.done ? ' on' : ''}"><input type="checkbox" class="check" style="width:15px;height:15px" data-action="habit" data-id="${esc(h.id)}"${h.done ? ' checked' : ''}><span>${esc(h.name)}</span></label>`).join('')}</div>
-    ${habitStreakHtml(habits)}
+    ${habitStreakHtml(streak)}
     ${weekly?.length ? `<div class="group-title"><span>This week</span></div><div class="chips">${weekly.map(weeklyChip).join('')}</div>` : ''}</section>`;
 }
-function habitStreakHtml(habits) {
-  const longest = Math.max(0, ...habits.map((h) => h.streak));
-  return `<div class="habit-streak"><div class="label">Current streak</div><div class="num habit-streak-num">${longest}<span class="habit-streak-unit"> ${longest === 1 ? 'day' : 'days'}</span></div><div class="cap">Longest daily habit</div></div>`;
+function habitStreakHtml(streak) {
+  return `<div class="habit-streak"><div class="label">Current streak</div><div class="num habit-streak-num">${streak}<span class="habit-streak-unit"> ${streak === 1 ? 'day' : 'days'}</span></div><div class="cap">All daily habits</div></div>`;
 }
 // A weekly habit is done once it's checked any day Sunday–Saturday.
 function weeklyChip(h) {
@@ -334,10 +333,10 @@ const WIDGETS = {
     label: 'Next 7 days', n: d.kpis.soon, href: '#/deadlines', list: d.due.soon, empty: 'Clear week',
     cap: d.nextSoon ? `First: ${esc(d.nextSoon.title)} · ${fmtDay(d.nextSoon.due_at.slice(0, 10), { weekday: 'short', month: 'short', day: 'numeric' })}` : 'Clear week' }) },
   habits: { name: 'Daily', desc: 'Habits done today', sizes: 'sml', html: (d, size) => {
-    if (size !== 's') return habitsHtml(d.habits, 'Daily', d.weekly);
+    if (size !== 's') return habitsHtml(d.habits, 'Daily', d.weekly, d.habitStreak);
     const done = d.habits.filter((h) => h.done).length, pct = d.habits.length ? Math.round((done / d.habits.length) * 100) : 0;
     return `<a class="card kpi wg-link" href="#/daily"><div class="habit-metrics"><div><div class="label"><span>Daily habits</span></div><div class="num">${done}<span class="muted" style="font-size:20px">/${d.habits.length}</span></div>
-      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Habits done today"><span style="width:${pct}%"></span></div></div>${habitStreakHtml(d.habits)}</div></a>`;
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Habits done today"><span style="width:${pct}%"></span></div></div>${habitStreakHtml(d.habitStreak)}</div></a>`;
   } },
   calendar: { name: 'Calendar', desc: 'Small: next events. Medium: today. Large: the full week.', sizes: 'sml', html: (d, size, firstWeek) => {
     if (size !== 'l') return `<section class="card cal-w cal-${size}" data-agenda="${size}" aria-label="Calendar"><div class="cal-none">Loading…</div></section>`;
@@ -477,15 +476,24 @@ async function viewDeadlines(view) {
         <div style="margin-top:8px">${list.map(taskRow).join('')}</div></details></section>`;
     }).join('')}`;
 }
+function taskHistoryHtml(tasks, deleted = false) {
+  const title = deleted ? 'Deleted' : 'Completed';
+  return `<section class="card"><details><summary class="card-head" style="cursor:pointer;margin:0"><h2>${title} · ${tasks.length}</h2></summary>
+    ${tasks.length ? tasks.map((t) => `<div class="row"><span class="grow">${esc(t.title)}<span class="meta">${esc(t.project || 'Other')}</span></span>
+      <button type="button" class="btn small" data-action="task-status" data-status="open" data-from="${deleted ? 'deleted' : 'done'}" data-id="${esc(t.id)}">${deleted ? 'Restore' : 'Reopen'}</button>
+      ${deleted ? '' : `<button type="button" class="btn small" data-action="task-status" data-status="deleted" data-from="done" data-id="${esc(t.id)}">Delete</button>`}</div>`).join('') : `<div class="empty">No ${title.toLowerCase()} tasks.</div>`}
+  </details></section>`;
+}
 async function viewInbox(view) {
-  const { tasks } = await api('/api/tasks?view=inbox');
+  const [{ tasks }, { tasks: completed }, { tasks: deleted }] = await Promise.all([api('/api/tasks?view=inbox'), api('/api/tasks?view=done'), api('/api/tasks?view=deleted')]);
   view.innerHTML = `
     <header class="head"><div><h1>Inbox</h1><div class="sub">Loose ideas and to-dos. Check off what is done, promote what matters.</div></div></header>
     <section class="card"><form class="form-row" data-form="add-inbox"><label class="sr" for="ni">New inbox item</label><input id="ni" class="input" name="title" placeholder="Capture something…" required><button class="btn primary">Add</button></form></section>
     <section class="card">${tasks.length ? tasks.map((t) => `<div class="row"><input type="checkbox" class="check" data-action="done" data-id="${esc(t.id)}" aria-label="Mark ${esc(t.title)} done">
       <span class="grow">${esc(t.title)}<span class="meta">${esc(t.project || 'Other')}</span>${t.notes ? `<span class="meta">${esc(t.notes)}</span>` : ''}</span>
       ${t.due_at ? `<span class="when muted">${esc(fmtDay(t.due_at.slice(0, 10), { month: 'short', day: 'numeric' }))}</span>` : ''}
-      <button class="btn small" data-action="task-edit" data-inbox="1" data-id="${esc(t.id)}">Edit</button><button class="btn small" data-action="to-task" data-id="${esc(t.id)}">Make task</button></div>`).join('') : '<div class="empty">Inbox zero.</div>'}</section>`;
+      <button class="btn small" data-action="task-edit" data-inbox="1" data-id="${esc(t.id)}">Edit</button><button class="btn small" data-action="to-task" data-id="${esc(t.id)}">Make task</button></div>`).join('') : '<div class="empty">Inbox zero.</div>'}</section>
+    ${taskHistoryHtml(completed)}${taskHistoryHtml(deleted, true)}`;
 }
 async function viewProjects(view) {
   const { projects } = await api('/api/projects');
@@ -530,7 +538,7 @@ async function viewDaily(view) {
   view.innerHTML = `<div class="daily-page${editing ? ' editing' : ''}">
     <header class="head"><div><h1>Daily</h1><div class="sub">Daily habits reset every morning, weekly ones every Sunday.</div></div>
       <div class="actions"><button type="button" class="btn small" data-action="habits-edit" aria-pressed="${editing}">${editing ? 'Done' : 'Edit'}</button></div></header>
-    ${habitsHtml(d.habits, 'Today')}
+    ${habitsHtml(d.habits, 'Today', null, d.habitStreak)}
     ${d.weekly.length ? `<section class="card"><div class="card-head"><h2>This week</h2><span class="muted">${short(d.weekStart)} – ${short(addDays(d.weekStart, 6))} · ${d.weekly.filter((x) => x.done).length} of ${d.weekly.length}</span></div>
       <div class="chips">${d.weekly.map(weeklyChip).join('')}</div></section>` : ''}
     <section class="card habit-add"><form class="form-row" data-form="add-habit"><label class="sr" for="new-habit">New habit</label><input class="input" id="new-habit" name="name" maxlength="80" placeholder="New habit, e.g. Read (20 min)" required>
@@ -946,6 +954,13 @@ document.addEventListener('click', async (ev) => {
   if (!el) return;
   const a = el.dataset.action;
   try {
+    if (a === 'task-status') {
+      const set = (status) => api('/api/tasks/' + el.dataset.id, { method: 'PATCH', body: { status } });
+      await set(el.dataset.status);
+      remember(el.dataset.status === 'deleted' ? 'Moved to Deleted' : 'Task reopened', () => set(el.dataset.from), () => set(el.dataset.status));
+      await refreshDash();
+      await render();
+    }
     if (a === 'task-edit') {
       const { tasks } = await api('/api/tasks?view=' + (el.dataset.inbox ? 'inbox' : 'open'));
       const task = tasks.find((t) => t.id === el.dataset.id);
@@ -1977,12 +1992,12 @@ $('#tk-pop').addEventListener('click', async (ev) => {
   if (b.dataset.tkp === 'close') return closeTaskEditor();
   if (b.dataset.tkp === 'delete') {
     const { t, fromList } = tkEditing;
-    if (b.disabled || !confirm(`Permanently delete "${t.title}"? This cannot be undone.`)) return;
+    if (b.disabled) return;
     b.disabled = true;
     try {
       await api('/api/tasks/' + t.id, { method: 'DELETE' });
       if (tkEditing?.t.id === t.id) closeTaskEditor();
-      toast('Task deleted');
+      remember('Moved to Deleted', () => patchTask(t.id, { status: t.status || 'open' }), () => api('/api/tasks/' + t.id, { method: 'DELETE' }));
       if (fromList) { await refreshDash(); await render(); }
       else { await reloadWeek(); refreshDash().catch(() => {}); }
     } catch (err) { toast(err.message); }
