@@ -249,7 +249,12 @@ function habitsHtml(habits, title = 'Daily', weekly = null) {
   const done = habits.filter((h) => h.done).length;
   return `<section class="card"><div class="card-head"><h2>${esc(title)}</h2><span class="muted">${done} of ${habits.length}</span></div>
     <div class="chips">${habits.map((h) => `<label class="chip${h.done ? ' on' : ''}"><input type="checkbox" class="check" style="width:15px;height:15px" data-action="habit" data-id="${esc(h.id)}"${h.done ? ' checked' : ''}><span>${esc(h.name)}</span></label>`).join('')}</div>
+    ${habitStreakHtml(habits)}
     ${weekly?.length ? `<div class="group-title"><span>This week</span></div><div class="chips">${weekly.map(weeklyChip).join('')}</div>` : ''}</section>`;
+}
+function habitStreakHtml(habits) {
+  const longest = Math.max(0, ...habits.map((h) => h.streak));
+  return `<div class="habit-streak"><div class="label">Current streak</div><div class="num habit-streak-num">${longest}<span class="habit-streak-unit"> ${longest === 1 ? 'day' : 'days'}</span></div><div class="cap">Longest daily habit</div></div>`;
 }
 // A weekly habit is done once it's checked any day Sunday–Saturday.
 function weeklyChip(h) {
@@ -331,8 +336,8 @@ const WIDGETS = {
   habits: { name: 'Daily', desc: 'Habits done today', sizes: 'sml', html: (d, size) => {
     if (size !== 's') return habitsHtml(d.habits, 'Daily', d.weekly);
     const done = d.habits.filter((h) => h.done).length, pct = d.habits.length ? Math.round((done / d.habits.length) * 100) : 0;
-    return `<a class="card kpi wg-link" href="#/daily"><div class="label"><span>Daily habits</span></div><div class="num">${done}<span class="muted" style="font-size:20px">/${d.habits.length}</span></div>
-      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Habits done today"><span style="width:${pct}%"></span></div></a>`;
+    return `<a class="card kpi wg-link" href="#/daily"><div class="habit-metrics"><div><div class="label"><span>Daily habits</span></div><div class="num">${done}<span class="muted" style="font-size:20px">/${d.habits.length}</span></div>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Habits done today"><span style="width:${pct}%"></span></div></div>${habitStreakHtml(d.habits)}</div></a>`;
   } },
   calendar: { name: 'Calendar', desc: 'Small: next events. Medium: today. Large: the full week.', sizes: 'sml', html: (d, size, firstWeek) => {
     if (size !== 'l') return `<section class="card cal-w cal-${size}" data-agenda="${size}" aria-label="Calendar"><div class="cal-none">Loading…</div></section>`;
@@ -905,7 +910,8 @@ document.addEventListener('change', async (ev) => {
       await toggle();
       el.closest('.chip')?.classList.toggle('on', el.checked);
       remember(`${el.checked ? 'Checked' : 'Unchecked'}: ${name}${el.dataset.weekly ? ' (this week)' : ''}`, toggle, toggle);
-      refreshDash().then(() => { if (!location.hash || location.hash === '#/' || el.dataset.weekly) rerender(); });
+      await refreshDash();
+      rerender();
     }
     if (el.dataset.action === 'cal-show') {
       await api('/api/google/calendars', { method: 'POST', body: { id: el.dataset.id, shown: el.checked } });

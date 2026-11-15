@@ -117,6 +117,23 @@ async function openTasks(env) {
 }
 
 // ---------- API: dashboard ----------
+export function habitStreaks(habits, checks, today) {
+  const history = new Map(habits.map((h) => [h.id, []]));
+  for (const c of checks) if (c.day <= today) history.get(c.habit_id)?.push(c.day);
+  return habits.map((h) => {
+    let run = 0, best = 0, last = null;
+    for (const day of history.get(h.id).sort()) {
+      if (day === last) continue;
+      run = last && addDays(last, 1) === day ? run + 1 : 1;
+      best = Math.max(best, run);
+      last = day;
+    }
+    // Today is still in progress; yesterday's run stays alive until midnight.
+    const current = last === today || last === addDays(today, -1) ? run : 0;
+    return { ...h, streak: current, bestStreak: best };
+  });
+}
+
 async function dashboard(env) {
   const now = localNow();
   const today = now.date;
@@ -151,7 +168,11 @@ async function dashboard(env) {
             (SELECT MAX(c.day) FROM habit_checks c WHERE c.habit_id = h.id AND c.day BETWEEN ?2 AND ?3) AS week_day
      FROM habits h WHERE h.active = 1 ORDER BY h.sort`
   ).bind(today, ws, addDays(ws, 6)).all();
-  const habits = allHabits.filter((h) => h.cadence !== 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.done }));
+  const { results: habitChecks } = await env.DB.prepare(
+    `SELECT c.habit_id, c.day FROM habit_checks c JOIN habits h ON h.id = c.habit_id
+     WHERE h.active = 1 AND h.cadence = 'daily' AND c.day <= ?1`
+  ).bind(today).all();
+  const habits = habitStreaks(allHabits.filter((h) => h.cadence !== 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.done })), habitChecks, today);
   const weekly = allHabits.filter((h) => h.cadence === 'weekly').map((h) => ({ id: h.id, name: h.name, done: h.week_day ? 1 : 0, done_day: h.week_day || null }));
   const { results: vehicles } = await env.DB.prepare('SELECT id, name, plate, mileage FROM vehicles ORDER BY name').all();
   const counts = await (await wishlistDB(env)).prepare(
