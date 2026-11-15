@@ -9,6 +9,7 @@
 import { recordActivity } from './agent-graph.js';
 import { cfg } from './config.js';
 import { DEFAULT_MODEL } from './chat.js';
+import { sessionDocument } from './session-document.js';
 
 const MAX_BYTES = 1_500_000;     // stored transcript size (D1 rows top out at 2 MB)
 const MODEL_CHARS = 400_000;     // what the model reads; longer transcripts keep the start and the end
@@ -64,7 +65,10 @@ const matchTarget = (targets, name) => {
 async function receive(req, env, url, ctx, defaults = {}) {
   const type = req.headers.get('content-type') || '';
   let b = {};
-  if (type.includes('application/json')) b = await req.json().catch(() => ({}));
+  if (type.includes('multipart/form-data')) {
+    try { b = await sessionDocument(req); }
+    catch (error) { return bad(error.message, error.status || 400); }
+  } else if (type.includes('application/json')) b = await req.json().catch(() => ({}));
   else {
     const raw = await req.text().catch(() => '');
     try { b = JSON.parse(raw); } catch { b = { transcript: raw }; }

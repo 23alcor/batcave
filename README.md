@@ -39,7 +39,7 @@ password. Name it, rename the assistant, and set your time zone in one config fi
 
 ## Quick start
 
-You need [Node.js 20+](https://nodejs.org) and a free [Cloudflare account](https://dash.cloudflare.com/sign-up). Running the SQLite-backed test suite requires Node.js 22.13+.
+You need [Node.js 22.13+](https://nodejs.org) and a free [Cloudflare account](https://dash.cloudflare.com/sign-up).
 
 ```bash
 git clone https://github.com/23alcor/batcave.git
@@ -179,11 +179,42 @@ curl -X POST "https://YOUR_SITE/api/ingest/transcripts?source=codex" \
 
 - Body: plain text, or JSON `{"transcript": "...", "source"?, "title"?, "target"?, "kind"?: "work" | "study",
   "started_at"?, "ended_at"?: "YYYY-MM-DDTHH:MM"}`. In plain-text mode the same fields work as URL parameters.
-  Up to 1.5 MB per transcript. You can also paste one on the Sessions page.
+  Up to 1.5 MB per transcript. You can also paste one or upload a Word (.doc, .docx) or PDF on the Sessions page.
+  Documents can be up to 10 MB; extracted text must fit the 1.5 MB transcript limit. PDFs are limited to 200 pages
+  and need selectable text (no OCR). Encrypted documents are unsupported. The extracted text is kept, not the original file.
+  Both intake endpoints also accept multipart form data with a `file` field and the same optional metadata fields.
+  Pasted text can accompany a document and is prepended to its extracted text. Document parsing requires
+  `nodejs_compat` in your Wrangler compatibility flags (included in the example config).
 - It's summarized right away when it can be; anything still waiting is picked up by the bridge, the optional
   cron in `wrangler.example.jsonc`, or **Retry** on the Sessions page. Needs `OPENAI_API_KEY`.
 - The model never copies passwords, keys or tokens into the summary. The full transcript is always kept and
   handed to the bridge along with the summary.
+
+### iPhone share sheet (Conversate PDFs)
+
+Create an Apple shortcut named **Send to Batcave**:
+
+1. In the shortcut's Details, enable **Show in Share Sheet**. Set its accepted input to **PDFs**
+   (or **Files** if the exporting app shares a generic file). Share one PDF at a time.
+2. Add **Get Contents of URL** with these settings:
+   - URL: `https://YOUR_SITE/api/ingest/transcripts?source=conversate`
+   - Method: **POST**
+   - Header: `Authorization` = `Bearer YOUR_INGEST_TOKEN`
+   - Request Body: **Form**
+   - Add a field named `file`, change its type to **File**, and set its value to **Shortcut Input**.
+   - Optional text field: `target` = an existing project/course note name, if every export belongs there.
+   Leave Content-Type unset; Shortcuts supplies the multipart boundary.
+3. Add **Show Result** with the contents returned by the request. A response containing `id` and
+   `status: new` means the transcript was accepted; an `error` means it was not saved.
+
+In Conversate, export the transcript as a PDF, tap **Share**, and choose **Send to Batcave**.
+Batcave extracts the text and queues its usual session summary and notes-bridge filing. The document-upload
+code must be deployed first. The same 10 MB / 200-page limits above apply; the PDF needs selectable text.
+Use your existing `INGEST_TOKEN` (not your Batcave login password). Keep the configured shortcut private,
+because it contains that token. You only need to allow the shortcut to contact your site on its first run.
+
+Apple documents [share-sheet shortcuts](https://support.apple.com/guide/shortcuts/apd163eb9f95/ios)
+and [POST request bodies](https://support.apple.com/guide/shortcuts/apd58d46713f/ios).
 
 **Bridge API** (same `INGEST_TOKEN`):
 

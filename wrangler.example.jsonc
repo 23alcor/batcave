@@ -6,7 +6,7 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-09-01",
   // global_fetch_strictly_public: lets the MCP server's OAuth look up apps that identify themselves by URL.
-  "compatibility_flags": ["nodejs_als", "global_fetch_strictly_public"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
