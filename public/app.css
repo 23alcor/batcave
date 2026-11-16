@@ -791,3 +791,18 @@ body[data-preview] #ask-btn, body[data-preview] #ask-fab, body[data-preview] #ch
 .wish-pasted-images { display: grid; gap: 10px; }
 .wish-pasted-images:empty { display: none; }
 .wish-fields .wish-keep { flex-direction: row; }
+
+/* Open loops use the existing app surfaces; evidence stays readable on narrow screens. */
+.loop-filters,.loop-pages{display:flex;flex-wrap:wrap;gap:8px}
+.loop-filters [aria-current="page"]{background:var(--ink);color:var(--card)}
+.loop-entry{padding:20px 0;border-bottom:1px solid var(--line)}
+.loop-entry h3{font-size:16px;margin:0 0 8px}
+.loop-entry p{line-height:1.5;margin:10px 0}
+.loop-entry summary{cursor:pointer;padding:12px 0;min-height:44px}
+.loop-entry blockquote{margin:8px 0;padding-left:14px;border-left:2px solid var(--muted);overflow-wrap:anywhere}
+.loop-entry .meta{display:block;overflow-wrap:anywhere}
+.loop-pages{margin-top:16px}.loop-pages:empty{display:none}.loop-foot{font-size:12px;margin:20px 0 0}
+@media(max-width:820px){.loop-filters .btn{min-height:44px}.loop-entry{padding:16px 0}}
+
+.loop-filters{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}.loop-filters .btn{flex-shrink:0}
+@media(max-width:820px){.loop-head{padding-inline:2px}}

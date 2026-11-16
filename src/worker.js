@@ -1,3 +1,5 @@
+import { openLoopsApi } from './open-loops.js';
+export { OpenLoopsRelay } from './open-loops.js';
 import { activitySnapshot, contextQueue } from './agent-graph.js';
 export { AgentGraphHub } from './agent-graph.js';
 // Batcave — Cloudflare Worker: password-protected JSON API + static Ops Console UI.
@@ -579,6 +581,7 @@ async function api(req, env, url, ctx) {
     if (m === 'DELETE') return deleteRecipe(env, match[1]);
   }
   if (path === '/api/chat' && m === 'POST') return chat(req, env, alfredLib());
+  if (path === '/api/open-loops') return openLoopsApi(req, env, url);
   if (path === '/api/transcripts' || path.startsWith('/api/transcripts/')) return (await transcriptsApi(req, env, url, ctx)) || bad('not found', 404);
   if (path.startsWith('/api/google/') || path.startsWith('/api/calendar/')) return googleApi(req, env, url, path, m);
   if (path === '/api/dashboard' && m === 'GET') return json(await dashboard(env));
@@ -667,6 +670,7 @@ function personalize(res) {
     .on('body', { element(el) { if (role === 'demo') el.setAttribute('data-preview', ''); } })
     .on('title', { element(el) { el.setInnerContent(app); } })
     .on('meta[name="apple-mobile-web-app-title"]', { element(el) { el.setAttribute('content', app); } })
+    .on('[data-owner-only]', { element(el) { if (role !== 'owner') el.remove(); } })
     .on('[data-cfg="app"]', { element(el) { el.setInnerContent(app); } })
     .on('[data-cfg="ask"]', { element(el) { el.setInnerContent(ask); } })
     .on('[data-cfg-title="ask"]', { element(el) { el.setAttribute('title', `${ask} (/)`); } })
@@ -848,6 +852,10 @@ export default {
         if (url.pathname === '/api/ingest/notes' || url.pathname === '/api/ingest/notes/filed') return withHeaders(await noteRequestsIngest(req, env, url.pathname));
         if (url.pathname.startsWith('/api/ingest/memories')) return withHeaders(await memoriesIngest(req, env, url.pathname.replace(/\/+$/, '')));
         return bad('not found', 404);
+      }
+      if (url.pathname === '/api/manager/open-loops') {
+        if (!env.LOOP_RELAY) return bad('Manager connection not configured', 503);
+        return env.LOOP_RELAY.get(env.LOOP_RELAY.idFromName('owner')).fetch(req);
       }
       if (url.pathname === '/api/agent-graph/stream') {
         if (!env.GRAPH_HUB) return bad('Agent graph is not configured', 503);

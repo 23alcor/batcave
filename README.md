@@ -454,3 +454,11 @@ replacing a destination. Exact retries are acknowledged; manual edits are preser
 Keep the Mac available for saves. No remote database is inserted into the local vault.
 
 Verification: `python3 scripts/test-notes-bridge.py` and `npm test`.
+
+### Open loops (Obsidian Manager)
+
+The owner's **Open loops** page (`#/open-loops`) queries an external Obsidian Manager over an authenticated outbound WebSocket. Batcave stores no loop records and exposes only `GET /api/open-loops?status=open&offset=0` (50 rows per page). Friends and demo users cannot query the owner's loops.
+
+Add the `LOOP_RELAY` binding and `v3` Durable Object migration from `wrangler.example.jsonc` to an existing install, then deploy. The relay authenticates the manager using `INGEST_TOKEN` in its first frame at `/api/manager/open-loops`; tokens never enter URLs or browser config. Only in-flight read requests/results pass through the relay. Offline managers produce an explicit unavailable message.
+
+Run Obsidian Manager's open-loop service on the vault host. It owns SQLite storage, OpenAI inference, evidence, deduplication and status review. The manager's loopback-only review page handles resolve, let go, reopen and undo. The existing notes bridge can supervise its startup; no inbound tunnel or additional D1 table is required. See the manager's `open-loops/README.md` for setup.

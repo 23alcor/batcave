@@ -808,6 +808,33 @@ async function viewSpending(view) {
   await renderBudgetApp(view, { api, esc, toast });
 }
 
+// ---------- open loops (read-only queries to Obsidian Manager) ----------
+const loopDate = value => new Date(value).toLocaleDateString(undefined, { timeZone: CFG.tz, month: 'short', day: 'numeric', year: 'numeric' });
+async function viewOpenLoops(view) {
+  if (CFG.role !== 'owner') {
+    view.innerHTML = '<section class="card"><h1>Open loops</h1><p>Open loops are available only to the owner.</p></section>';
+    return;
+  }
+  const filters = [['open', 'Open'], ['possibly_resolved', 'Needs review'], ['resolved', 'Resolved'], ['let_go', 'Let go'], ['all', 'All']];
+  const parts = location.hash.split('/');
+  const filter = filters.find(([key]) => key === parts[2])?.[0] || 'open';
+  const offset = Math.max(0, Number(parts[3]) || 0);
+  view.innerHTML = `<header class="head loop-head"><div><h1>Open loops</h1><div class="sub">What remains unaddressed across your sessions</div></div><button class="btn small" data-action="reload">Refresh</button></header>
+    <nav class="loop-filters" aria-label="Loop status">${filters.map(([key, label]) => `<a class="btn small" href="#/open-loops/${key}"${filter === key ? ' aria-current="page"' : ''}>${label}</a>`).join('')}</nav><section class="card" id="loop-list" aria-live="polite"><p class="muted">Querying Obsidian Manager…</p></section>`;
+  const list = view.querySelector('#loop-list');
+  try {
+    const data = await api('/api/open-loops?status=' + filter + '&offset=' + offset);
+    const statusLabel = { open: 'Open', possibly_resolved: 'Possibly resolved', resolved: 'Resolved', let_go: 'Let go' };
+    list.innerHTML = `<div class="card-head"><h2>${data.total} ${data.total === 1 ? 'loop' : 'loops'}</h2><span class="muted">${data.pending} sessions pending${data.errors ? ` · ${data.errors} awaiting retry` : ''}</span></div>
+      ${data.loops.map(l => `<article class="loop-entry"><h3>${esc(l.title)}</h3><div class="meta">${[l.project || 'Unassigned', l.kind.replaceAll('_', ' '), l.basis, statusLabel[l.status]].map(esc).join(' · ')}</div><p>${esc(l.reason)}</p><div class="meta">First seen ${esc(loopDate(l.first_seen))} · Last mentioned ${esc(loopDate(l.last_mentioned))}</div>
+        <details><summary>Sources and evidence</summary>${l.evidence.map(e => `<blockquote>${esc(e.quote)}</blockquote><p class="meta"><a href="obsidian://open?file=${encodeURIComponent(e.path.replace(/\.md$/, ''))}">${esc(e.path)}</a> · ${esc(e.action.replaceAll('_', ' '))}</p>`).join('')}</details></article>`).join('') || '<div class="empty">No loops in this view. Obsidian Manager checks new and updated sessions automatically.</div>'}
+      <div class="loop-pages">${offset ? `<a class="btn small" href="#/open-loops/${filter}/${Math.max(0, offset - 50)}">Previous</a>` : ''}${data.next_offset !== null ? `<a class="btn small" href="#/open-loops/${filter}/${data.next_offset}">Next</a>` : ''}</div>
+      <p class="muted loop-foot">Read from Obsidian Manager · Manage loop status on its host · Queried ${esc(new Date(data.queried_at).toLocaleString(undefined, { timeZone: CFG.tz }))}</p>`;
+  } catch (error) {
+    list.innerHTML = `<h2>Couldn’t load open loops</h2><p class="muted">${esc(error.message)}</p><button class="btn small" data-action="reload">Try again</button>`;
+  }
+}
+
 // ---------- sessions (transcripts summarized into your notes) ----------
 const TS_STATUS = { new: ['Waiting', ''], summarizing: ['Summarizing…', ''], ready: ['Ready for notes', 'amber'], filed: ['In notes', 'green'], error: ['Problem', 'red'], dismissed: ['Dismissed', ''] };
 const TS_FILTERS = [['all', 'All', 'new,summarizing,ready,filed,error'], ['waiting', 'Not in notes yet', 'new,summarizing,ready'], ['filed', 'In notes', 'filed'], ['problems', 'Problems', 'error'], ['dismissed', 'Dismissed', 'dismissed']];
@@ -878,13 +905,13 @@ async function viewSession(view, id) {
 }
 
 // ---------- router ----------
-const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
+const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, 'open-loops': viewOpenLoops, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
 const render = createPageRenderer(renderPage, $('#view'));
 async function renderPage() {
   state.eatingCleanup?.(); state.eatingCleanup = null;
   const [, page = '', arg] = location.hash.replace(/^#/, '').split('/');
   $$('.nav a, .tabbar a, .more-panel a').forEach((a) => { const p = a.getAttribute('href').replace(/^#\//, ''); if (p === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
+  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'open-loops', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
   showMore(false);
   if (page) { state.homeEdit = false; $('#wg-bar').hidden = true; }
   lastRender = Date.now();
