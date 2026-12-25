@@ -24,6 +24,9 @@ for (const archived of [true, true, false, false, true, false]) {
   await api(path, 'PATCH', { archived });
   const { projects } = await api('/api/projects');
   assert.equal(projects.some(x => x.id === p.id), !archived);
+  const listing = await api('/api/projects?include_archived=true');
+  assert.equal(listing.projects.some(x => x.id === p.id), !archived);
+  assert.equal(listing.archived.some(x => x.id === p.id), archived);
   const { tasks } = await api(path);
   assert.equal(tasks.length, 1);
   assert.equal(tasks[0].project_id, p.id);

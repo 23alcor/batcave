@@ -50,6 +50,9 @@ async function taskDatabase(t) {
   const { default: worker } = await import('../src/worker.js');
   const sql = new DatabaseSync(':memory:');
   sql.exec(readFileSync(new URL('../migrations/0001_init.sql', import.meta.url), 'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0004_habit_cadence.sql', import.meta.url), 'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0013_shared_wishlist.sql', import.meta.url), 'utf8'));
+  sql.exec(readFileSync(new URL('../migrations/0020_task_duration.sql', import.meta.url), 'utf8'));
   t.after(() => sql.close());
   function prepare(query, params = []) {
     const args = [];
@@ -61,12 +64,73 @@ async function taskDatabase(t) {
       run: async () => ({ meta: { changes: Number(statement.run(...args).changes) } }),
     };
   }
-  const env = { DB: { prepare }, DEV_BYPASS: '1' };
+  const env = { DB: { prepare, batch: async statements => Promise.all(statements.map(statement => statement.run())) }, DEV_BYPASS: '1' };
   const call = (path, method = 'GET', body) => worker.fetch(new Request('https://test.invalid/api/tasks' + path, {
     method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
   }), env, {});
-  return { sql, call };
+  const projects = (path = '', method = 'GET', body) => worker.fetch(new Request('https://test.invalid/api/projects' + path, {
+    method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+  }), env, {});
+  const habits = (path = '', method = 'GET', body) => worker.fetch(new Request('https://test.invalid/api/habits' + path, {
+    method, ...(body ? { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}),
+  }), env, {});
+  const labels = (method, body) => worker.fetch(new Request('https://test.invalid/api/habit-labels', {
+    method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' },
+  }), env, {});
+  return { sql, call, projects, habits, labels };
 }
+
+test('habit labels can be added and removed without losing assigned habits or history', async t => {
+  const { sql, habits, labels } = await taskDatabase(t);
+  sql.exec("INSERT INTO habits (id,name) VALUES ('h','Guitar'); INSERT INTO habit_checks (habit_id,day) VALUES ('h','2026-12-13')");
+  assert.equal((await labels('POST', { name: 'Music' })).status, 200);
+  assert.equal((await labels('POST', { name: 'music' })).status, 400);
+  assert.equal((await habits('/h', 'PATCH', { category: 'Music' })).status, 200);
+  let state = await (await habits()).json();
+  assert.equal(state.habits[0].category, 'Music');
+  assert.ok(state.labels.find(x => x.name === 'Music' && x.color));
+  assert.equal((await labels('DELETE', { name: 'Music' })).status, 200);
+  state = await (await habits()).json();
+  assert.equal(state.habits[0].category, 'Unassigned');
+  assert.equal(state.labels.some(x => x.name === 'Music'), false);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM habit_checks WHERE habit_id='h'").get().n, 1);
+  assert.equal((await labels('POST', { name: 'Music' })).status, 200);
+  assert.equal((await (await habits()).json()).habits[0].category, 'Unassigned');
+});
+
+test('habit category moves persist without changing checks and reject invalid categories', async t => {
+  const { sql, habits } = await taskDatabase(t);
+  sql.exec("INSERT INTO habits (id,name) VALUES ('h','Guitar'); INSERT INTO habit_checks (habit_id,day) VALUES ('h','2026-12-13')");
+  assert.equal((await habits('/h', 'PATCH', { category: 'Skills' })).status, 200);
+  assert.equal((await (await habits()).json()).habits[0].category, 'Skills');
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM habit_checks WHERE habit_id='h'").get().n, 1);
+  assert.equal((await habits('/h', 'PATCH', { category: 'Invalid' })).status, 400);
+  assert.equal((await habits('/missing', 'PATCH', { category: 'Career' })).status, 404);
+});
+
+test('project archives remain discoverable and retain their tasks after restoration', async t => {
+  const { sql, projects } = await taskDatabase(t);
+  sql.exec("INSERT INTO projects (id,name) VALUES ('p','School'); INSERT INTO tasks (id,title,project_id) VALUES ('task','Study','p')");
+  assert.equal((await projects('/p', 'PATCH', { archived: true })).status, 200);
+  let list = await (await projects('?include_archived=true')).json();
+  assert.equal(list.projects.some(p => p.id === 'p'), false);
+  assert.equal(list.archived.some(p => p.id === 'p'), true);
+  assert.equal((await (await projects('/p')).json()).tasks[0].id, 'task');
+  assert.equal((await projects('/p', 'PATCH', { archived: false })).status, 200);
+  list = await (await projects('?include_archived=true')).json();
+  assert.equal(list.projects.some(p => p.id === 'p'), true);
+  assert.equal(list.archived.some(p => p.id === 'p'), false);
+});
+
+test('renaming a project preserves a custom short name and its tasks', async t => {
+  const { sql, projects } = await taskDatabase(t);
+  sql.exec("INSERT INTO projects (id,name,short_name) VALUES ('p','Machine Learning','ML'); INSERT INTO tasks (id,title,project_id) VALUES ('task','Study','p')");
+  assert.equal((await projects('/p', 'PATCH', { name: 'Applied ML' })).status, 200);
+  const result = await (await projects('/p')).json();
+  assert.equal(result.project.name, 'Applied ML');
+  assert.equal(result.project.short_name, 'ML');
+  assert.equal(result.tasks[0].id, 'task');
+});
 
 test('DELETE keeps all task data, including completion, and restored tasks return to open lists', async t => {
   const { sql, call } = await taskDatabase(t);

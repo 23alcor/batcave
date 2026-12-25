@@ -14,8 +14,10 @@ import { sessionDocument } from './session-document.js';
 const MAX_BYTES = 1_500_000;     // stored transcript size (D1 rows top out at 2 MB)
 const MODEL_CHARS = 400_000;     // what the model reads; longer transcripts keep the start and the end
 const STALE_MIN = 10;            // a summary stuck in "summarizing" this long is tried again
+const QUIET_MIN = 10;            // a live capture is summarized once its conversation has been quiet this long
 const STATUSES = ['new', 'summarizing', 'ready', 'filed', 'error', 'dismissed'];
-const LIST_COLS = 'id, created_at, received_on, source, hint_title, hint_target, hint_kind, started_at, ended_at, chars, status, title, kind, target, summary, error, filed_path, filed_at';
+const LIST_COLS = 'id, created_at, received_on, source, hint_title, hint_target, hint_kind, started_at, ended_at, chars, status, title, kind, target, summary, error, filed_path, filed_at, capture_id, revision, quiet_until';
+const CAPTURE_ID = /^[A-Za-z0-9._:-]{8,100}$/;
 const TARGETS_KEY = 'transcripts:targets';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -80,6 +82,14 @@ async function receive(req, env, url, ctx, defaults = {}) {
   const bytes = new TextEncoder().encode(text).length;
   if (bytes > MAX_BYTES) return bad(`That transcript is ${(bytes / 1e6).toFixed(1)} MB; the limit is ${(MAX_BYTES / 1e6).toFixed(1)} MB.`, 413);
   const kind = ['work', 'study'].includes(q('kind')) ? q('kind') : null;
+  const captureId = typeof b.capture_id === 'string' && CAPTURE_ID.test(b.capture_id) ? b.capture_id : null;
+  if (captureId) {
+    const final = b.final === true || b.final === 'true' || url.searchParams.get('final') === '1';
+    return receiveCapture(env, ctx, captureId, text, final, {
+      source: clip(q('source'), 40) || null, title: clip(q('title'), 120) || null, target: clip(q('target'), 120) || null, kind,
+      started: isWall(q('started_at')) ? q('started_at') : null, ended: isWall(q('ended_at')) ? q('ended_at') : null,
+    });
+  }
   const id = newId();
   await env.DB.prepare(
     `INSERT INTO transcripts (id, received_on, source, hint_title, hint_target, hint_kind, started_at, ended_at, transcript, chars)
@@ -89,6 +99,53 @@ async function receive(req, env, url, ctx, defaults = {}) {
   // Try to summarize right away; anything that doesn't finish here is picked up later (bridge, cron or Retry).
   if (env.OPENAI_API_KEY && ctx?.waitUntil) ctx.waitUntil(summarize(env, id).catch((e) => console.error('transcript summary', e.message)));
   return json({ id, status: 'new', received_on: wallNow() }, 202);
+}
+
+// Live captures: a capture hook sends the same conversation again each time it grows. Every send with the same
+// capture_id updates one transcript, and revision counts the changes so a notes bridge can update the note it
+// already filed. The summary waits until the conversation has been quiet for QUIET_MIN minutes, or runs right
+// away when the sender says the session is over ("final": true).
+async function receiveCapture(env, ctx, captureId, text, final, f) {
+  const quiet = final ? null : new Date(Date.now() + QUIET_MIN * 60e3).toISOString();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const old = await env.DB.prepare('SELECT id, status, transcript, revision FROM transcripts WHERE capture_id = ?1').bind(captureId).first();
+    if (old) {
+      // Nothing new, or a late send carrying an older copy of the conversation: keep what's stored.
+      if (old.transcript === text || old.transcript.startsWith(text)) {
+        if (final && old.status === 'new') {
+          await env.DB.prepare('UPDATE transcripts SET quiet_until = NULL WHERE id = ?1').bind(old.id).run();
+          summarizeLater(env, ctx, old.id);
+        }
+        return json({ id: old.id, status: old.status, revision: old.revision, unchanged: true });
+      }
+      const status = old.status === 'dismissed' ? 'dismissed' : 'new';
+      await env.DB.prepare(
+        `UPDATE transcripts SET transcript = ?2, chars = ?3, revision = revision + 1, status = ?4, error = NULL, claimed_at = NULL,
+           quiet_until = ?5, ended_at = COALESCE(?6, ended_at), hint_title = COALESCE(?7, hint_title),
+           hint_target = COALESCE(?8, hint_target), hint_kind = COALESCE(?9, hint_kind)
+         WHERE id = ?1`
+      ).bind(old.id, text, text.length, status, quiet, f.ended, f.title, f.target, f.kind).run();
+      if (status === 'new' && final) summarizeLater(env, ctx, old.id);
+      return json({ id: old.id, status, revision: old.revision + 1, received_on: wallNow() }, 202);
+    }
+    const id = newId();
+    try {
+      await env.DB.prepare(
+        `INSERT INTO transcripts (id, received_on, source, hint_title, hint_target, hint_kind, started_at, ended_at, transcript, chars, capture_id, quiet_until)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`
+      ).bind(id, wallNow(), f.source, f.title, f.target, f.kind, f.started, f.ended, text, text.length, captureId, quiet).run();
+    } catch (e) {
+      if (attempt === 0 && /UNIQUE/i.test(String(e?.message))) continue; // another send for this conversation got in first
+      throw e;
+    }
+    if (final) summarizeLater(env, ctx, id);
+    return json({ id, status: 'new', revision: 1, received_on: wallNow() }, 202);
+  }
+  return bad('could not save this capture; send it again', 503);
+}
+
+function summarizeLater(env, ctx, id) {
+  if (env.OPENAI_API_KEY && ctx?.waitUntil) ctx.waitUntil(summarize(env, id).catch((e) => console.error('transcript summary', e.message)));
 }
 
 // ---------- summarize ----------
@@ -209,11 +266,13 @@ async function callModel(env, row, t) {
 
 // Claims the transcript (so two runs never summarize the same one), summarizes it and stores the result.
 // Returns the updated row, or null when it isn't waiting for a summary (or someone else is on it).
-export async function summarize(env, id, { again = false } = {}) {
+// A live capture still inside its quiet period waits, unless someone asked for it (force: the app's buttons).
+export async function summarize(env, id, { again = false, force = false } = {}) {
   const now = new Date().toISOString(), stale = new Date(Date.now() - STALE_MIN * 60e3).toISOString();
   const claim = await env.DB.prepare(
     `UPDATE transcripts SET status = 'summarizing', claimed_at = ?2, error = NULL
-     WHERE id = ?1 AND (status IN ('new', 'error') OR (status = 'summarizing' AND claimed_at < ?3)${again ? " OR status = 'ready'" : ''})`
+     WHERE id = ?1 AND (status IN ('new', 'error') OR (status = 'summarizing' AND claimed_at < ?3)${again ? " OR status = 'ready'" : ''})
+       AND (quiet_until IS NULL OR quiet_until <= ?2${force ? ' OR 1' : ''})`
   ).bind(id, now, stale).run();
   if (!claim.meta.changes) return null;
   const row = await env.DB.prepare('SELECT * FROM transcripts WHERE id = ?1').bind(id).first();
@@ -233,8 +292,9 @@ export async function summarize(env, id, { again = false } = {}) {
 export async function summarizePending(env, max = 5) {
   const stale = new Date(Date.now() - STALE_MIN * 60e3).toISOString();
   const { results } = await env.DB.prepare(
-    `SELECT id FROM transcripts WHERE status = 'new' OR (status = 'summarizing' AND claimed_at < ?1) ORDER BY created_at LIMIT ?2`
-  ).bind(stale, max).all();
+    `SELECT id FROM transcripts WHERE (status = 'new' OR (status = 'summarizing' AND claimed_at < ?1))
+       AND (quiet_until IS NULL OR quiet_until <= ?3) ORDER BY created_at LIMIT ?2`
+  ).bind(stale, max, new Date().toISOString()).all();
   for (const r of results) await summarize(env, r.id).catch((e) => console.error('transcript summary', e.message));
   return results.length;
 }
@@ -327,7 +387,7 @@ export async function transcriptsApi(req, env, url, ctx) {
   }
   if ((match = path.match(/^\/api\/transcripts\/([\w-]+)\/summarize$/)) && m === 'POST') {
     const b = await req.json().catch(() => ({}));
-    const r = await summarize(env, match[1], { again: !!b.again });
+    const r = await summarize(env, match[1], { again: !!b.again, force: true });
     return r ? json(r) : bad('It is already being summarized, or it is already in your notes.', 409);
   }
   return null;

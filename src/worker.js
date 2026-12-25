@@ -1,3 +1,4 @@
+import { knowledgeUpdatesApi } from './knowledge-updates.js';
 import { openLoopsApi } from './open-loops.js';
 export { OpenLoopsRelay } from './open-loops.js';
 import { activitySnapshot, contextQueue } from './agent-graph.js';
@@ -5,7 +6,7 @@ export { AgentGraphHub } from './agent-graph.js';
 // Batcave — Cloudflare Worker: password-protected JSON API + static Ops Console UI.
 // Personal settings (name, time zone, assistant name…) come from wrangler.jsonc vars via src/config.js.
 import { expandEvents, parseICS } from './calendar.js';
-import { chat, processTodo } from './chat.js';
+import { chat, processTodo, scheduleAddedTask } from './chat.js';
 import { cfg, loadConfig, publicConfig, validTz, withUser } from './config.js';
 import { GoogleError, callback as googleCallback, cancelEvent, connect as googleConnect, createEvent, disconnect as googleDisconnect, getEvent, googleEvents, googleState, listCalendars, restoreEvent, setCalendarShown, syncCalendars, updateEvent } from './google.js';
 import { authConfigured, checkPassword, consentPage, clearFailures, clearSessionCookie, hashPassword, lockedOut, loginPage, makeSessionCookie, recordFailure, safeNext, sessionUser, signupPage } from './auth.js';
@@ -111,7 +112,7 @@ const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(
 
 async function openTasks(env) {
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.title, t.project_id, t.kind, t.due_at, t.date_tbd, t.url, t.notes, COALESCE(p.short_name, p.name, 'Other') AS project, p.color AS project_color
+    `SELECT t.id, t.title, t.project_id, t.kind, t.due_at, t.date_tbd, t.url, t.notes, t.duration_minutes, COALESCE(p.short_name, p.name, 'Other') AS project, p.color AS project_color
      FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
      WHERE t.status = 'open' ORDER BY t.due_at IS NULL, t.due_at`
   ).all();
@@ -237,7 +238,7 @@ async function events(env, url) {
   }
   if (!evs) evs = expandEvents(await calendarSource(env), start, end);
   const { results } = await env.DB.prepare(
-    `SELECT t.id, t.title, t.due_at, t.notes, COALESCE(p.short_name, p.name, 'Other') AS project FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+    `SELECT t.id, t.title, t.due_at, t.notes, t.duration_minutes, COALESCE(p.short_name, p.name, 'Other') AS project FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
      WHERE t.status = 'open' AND t.kind = 'task' AND t.date_tbd = 0 AND t.due_at IS NOT NULL AND substr(t.due_at,1,10) >= ?1 AND substr(t.due_at,1,10) < ?2
      ORDER BY t.due_at`
   ).bind(start, end).all();
@@ -276,9 +277,10 @@ async function createTask(env, b, kind = 'task') {
   const title = str(b.title, 300);
   if (!title) return bad('title is required');
   if (b.due_at && !isDue(b.due_at)) return bad('due_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM');
+  if (b.duration_minutes != null && (!Number.isInteger(b.duration_minutes) || b.duration_minutes < 1 || b.duration_minutes > 1440)) return bad('duration_minutes must be an integer between 1 and 1440');
   const id = newId();
-  await env.DB.prepare('INSERT INTO tasks (id, title, project_id, kind, due_at, url, notes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)')
-    .bind(id, title, b.project_id || null, b.kind === 'inbox' ? 'inbox' : kind, b.due_at || null, str(b.url, 2000) || null, str(b.notes, 4000) || null).run();
+  await env.DB.prepare('INSERT INTO tasks (id, title, project_id, kind, due_at, url, notes, duration_minutes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+    .bind(id, title, b.project_id || null, b.kind === 'inbox' ? 'inbox' : kind, b.due_at || null, str(b.url, 2000) || null, str(b.notes, 4000) || null, b.duration_minutes ?? null).run();
   return json({ id }, 201);
 }
 async function updateTask(env, id, b) {
@@ -287,6 +289,10 @@ async function updateTask(env, id, b) {
   if ('title' in b) { const t = str(b.title, 300); if (!t) return bad('title cannot be empty'); add('title', t); }
   if ('due_at' in b) { if (b.due_at && !isDue(b.due_at)) return bad('bad due_at'); add('due_at', b.due_at || null); add('date_tbd', 0); }
   if ('project_id' in b) add('project_id', b.project_id || null);
+  if ('duration_minutes' in b) {
+    if (b.duration_minutes != null && (!Number.isInteger(b.duration_minutes) || b.duration_minutes < 1 || b.duration_minutes > 1440)) return bad('duration_minutes must be an integer between 1 and 1440');
+    add('duration_minutes', b.duration_minutes ?? null);
+  }
   if ('notes' in b) add('notes', str(b.notes, 4000) || null);
   if ('kind' in b && ['task', 'inbox'].includes(b.kind)) add('kind', b.kind);
   if ('status' in b) {
@@ -313,7 +319,7 @@ async function updateProject(env, id, b) {
   if ('name' in b) {
     const name = str(b.name, 120);
     if (!name) return bad('name is required');
-    vals.push(name); sets.push('name = ?1', 'short_name = ?1');
+    vals.push(name); sets.push('short_name = CASE WHEN short_name = name THEN ?1 ELSE short_name END', 'name = ?1');
   }
   if ('archived' in b) {
     if (typeof b.archived !== 'boolean') return bad('archived must be a boolean');
@@ -368,7 +374,35 @@ async function createHabit(env, b) {
   await env.DB.prepare('INSERT INTO habits (id, name, sort, active, cadence) VALUES (?1, ?2, (SELECT COALESCE(MAX(sort), -1) + 1 FROM habits), 1, ?3)').bind(id, name, cadence || 'daily').run();
   return json({ id, name, cadence: cadence || 'daily' }, 201);
 }
+const HABIT_COLORS = ['#df9c55', '#8583ff', '#5cb792', '#e26e84', '#57a9d6', '#d48bc9', '#c3b65f', '#83b5c0', '#c18465', '#a5a5db', '#81bd6d', '#d093a0'];
+const DEFAULT_HABIT_LABELS = ['Chores', 'Skills', 'Career'].map((name, i) => ({ name, color: HABIT_COLORS[i] }));
+async function habitLabels(env) {
+  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'habit:labels'").first();
+  return row ? JSON.parse(row.value) : DEFAULT_HABIT_LABELS;
+}
+async function editHabitLabels(env, b, remove) {
+  const name = typeof b.name === 'string' ? b.name.trim() : '';
+  if (!name || name.length > 40 || name.toLowerCase() === 'unassigned') return bad('Choose a label name of 1–40 characters');
+  const labels = await habitLabels(env);
+  const existing = labels.find(x => x.name.toLowerCase() === name.toLowerCase());
+  if (remove && !existing) return bad('label not found', 404);
+  if (!remove && existing) return bad('label already exists');
+  const color = HABIT_COLORS.find(c => !labels.some(label => label.color === c));
+  if (!remove && !color) return bad('Maximum of 12 labels');
+  const next = remove ? labels.filter(x => x !== existing) : [...labels, { name, color }];
+  const save = env.DB.prepare("INSERT INTO meta (key, value) VALUES ('habit:labels', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(JSON.stringify(next));
+  if (remove) await env.DB.batch([save, env.DB.prepare("UPDATE meta SET value = 'Unassigned' WHERE key LIKE 'habit:category:%' AND value = ?1").bind(existing.name)]);
+  else await save.run();
+  return json({ labels: next });
+}
 async function updateHabit(env, id, b) {
+  if ('category' in b) {
+    if (!['Unassigned', ...(await habitLabels(env)).map(x => x.name)].includes(b.category)) return bad('invalid category');
+    if (Object.keys(b).length !== 1) return bad('update category separately');
+    if (!await env.DB.prepare('SELECT id FROM habits WHERE id = ?1').bind(id).first()) return bad('not found', 404);
+    await env.DB.prepare('INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind('habit:category:' + id, b.category).run();
+    return json({ ok: true });
+  }
   const sets = [], vals = [];
   if ('name' in b) {
     const name = str(b.name, 80);
@@ -387,9 +421,9 @@ async function habitHistory(env) {
   const today = localNow().date;
   const from = addDays(today, -27);
   const weekStart = weekStartOf(today), weeksFrom = addDays(weekStart, -7 * 11); // 12 weeks for weekly habits
-  const { results: habits } = await env.DB.prepare('SELECT id, name, cadence FROM habits WHERE active = 1 ORDER BY sort').all();
+  const { results: habits } = await env.DB.prepare("SELECT h.id, h.name, h.cadence, COALESCE(m.value, 'Unassigned') AS category FROM habits h LEFT JOIN meta m ON m.key = 'habit:category:' || h.id WHERE h.active = 1 ORDER BY h.sort").all();
   const { results: checks } = await env.DB.prepare('SELECT habit_id, day FROM habit_checks WHERE day >= ?1').bind(weeksFrom < from ? weeksFrom : from).all();
-  return json({ today, from, weekStart, weeksFrom, habits, checks });
+  return json({ today, from, weekStart, weeksFrom, habits, checks, labels: await habitLabels(env) });
 }
 
 // ---------- API: Google Calendar ----------
@@ -581,6 +615,7 @@ async function api(req, env, url, ctx) {
     if (m === 'DELETE') return deleteRecipe(env, match[1]);
   }
   if (path === '/api/chat' && m === 'POST') return chat(req, env, alfredLib());
+  if (path === '/api/knowledge-updates') return knowledgeUpdatesApi(req, env);
   if (path === '/api/open-loops') return openLoopsApi(req, env, url);
   if (path === '/api/transcripts' || path.startsWith('/api/transcripts/')) return (await transcriptsApi(req, env, url, ctx)) || bad('not found', 404);
   if (path.startsWith('/api/google/') || path.startsWith('/api/calendar/')) return googleApi(req, env, url, path, m);
@@ -601,17 +636,37 @@ async function api(req, env, url, ctx) {
   if (path === '/api/wake' && m === 'POST') return setWake(env, (await body(req)).changes);
   if (path === '/api/events' && m === 'GET') return json(await events(env, url));
   if (path === '/api/tasks' && m === 'GET') return json(await listTasks(env, url));
-  if (path === '/api/tasks' && m === 'POST') return createTask(env, await body(req));
+  if (path === '/api/tasks' && m === 'POST') {
+    const b = await body(req);
+    const response = await createTask(env, b);
+    if (!response.ok || b.kind === 'inbox' || b.due_at || !env.OPENAI_API_KEY) return response;
+    const data = await response.json();
+    try {
+      data.reply = await scheduleAddedTask(env, alfredLib(), { id: data.id, title: b.title, notes: b.notes || '', project_id: b.project_id || null, duration_minutes: b.duration_minutes || null });
+    } catch (e) {
+      console.error('task scheduling', e.message);
+      data.reply = 'Task saved; automatic scheduling could not finish. Try scheduling it in chat.';
+    }
+    return json(data, 201);
+  }
   if ((match = path.match(/^\/api\/tasks\/([\w-]+)$/))) {
     if (m === 'PATCH') return updateTask(env, match[1], await body(req));
     if (m === 'DELETE') return updateTask(env, match[1], { status: 'deleted' });
   }
-  if (path === '/api/projects' && m === 'GET') { const d = await dashboard(env); return json({ projects: d.allProjects }); }
+  if (path === '/api/projects' && m === 'GET') {
+    const d = await dashboard(env);
+    if (url.searchParams.get('include_archived') === 'true') {
+      const { results: archived } = await env.DB.prepare('SELECT id, name, short_name FROM projects WHERE archived = 1 ORDER BY sort').all();
+      return json({ projects: d.allProjects, archived });
+    }
+    return json({ projects: d.allProjects });
+  }
   if (path === '/api/projects' && m === 'POST') return createProject(env, await body(req));
   if ((match = path.match(/^\/api\/projects\/([\w-]+)$/))) {
     if (m === 'GET') return projectDetail(env, match[1]);
     if (m === 'PATCH') return updateProject(env, match[1], await body(req));
   }
+  if (path === '/api/habit-labels' && (m === 'POST' || m === 'DELETE')) return editHabitLabels(env, await body(req), m === 'DELETE');
   if (path === '/api/habits' && m === 'GET') return habitHistory(env);
   if (path === '/api/habits' && m === 'POST') return createHabit(env, await body(req));
   if ((match = path.match(/^\/api\/habits\/([\w-]+)$/)) && m === 'PATCH') return updateHabit(env, match[1], await body(req));

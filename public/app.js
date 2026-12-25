@@ -3,6 +3,7 @@
 import { temperature, weatherInfo, weatherIcon } from './weather.js';
 import { setupPlaceMap, setupPlacePhotos } from './place-map.js';
 import { renderBudgetApp } from './budget.js';
+import { renderKnowledgeUpdates } from './knowledge-updates.js';
 import { createPageRenderer } from './navigation.js';
 const CFG = { app: 'Batcave', owner: '', assistant: 'Alfred', tz: 'America/New_York', ...(window.__CFG || {}) };
 const $ = (s, el = document) => el.querySelector(s);
@@ -496,15 +497,18 @@ async function viewInbox(view) {
     ${taskHistoryHtml(completed)}${taskHistoryHtml(deleted, true)}`;
 }
 async function viewProjects(view) {
-  const { projects } = await api('/api/projects');
+  const { projects, archived } = await api('/api/projects?include_archived=true');
   const editing = !!state.projectEdit;
   view.innerHTML = `<header class="head"><div><h1>Projects</h1><div class="sub">${projects.length} projects</div></div>
     <button type="button" class="btn small" data-action="projects-edit" aria-pressed="${editing}">${editing ? 'Done' : 'Edit'}</button></header>
     ${editing ? `<section class="card"><h2> Edit projects</h2>
       <form class="form-row" data-form="add-project"><label class="sr" for="new-project">Project name</label><input id="new-project" class="input" name="name" maxlength="120" placeholder="New project name" required><button class="btn primary">Add project</button></form>
-      <p class="muted">Deleting hides a project and keeps its tasks. Use Undo to restore it.</p>
-      ${projects.map((p) => `<div class="row"><span class="grow">${esc(p.name)}</span><button type="button" class="btn small" data-action="project-delete" data-id="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Delete ${esc(p.name)}">Delete</button></div>`).join('')}
-    </section>` : ''}${projectsHtml(projects, 'All projects', true)}`;
+      <p class="muted">Archiving hides a project from active projects and keeps its tasks.</p>
+      ${projects.map((p) => `<div class="row"><span class="grow">${esc(p.name)}</span><button type="button" class="btn small" data-action="project-rename" data-id="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Rename ${esc(p.name)}">Rename</button><button type="button" class="btn small" data-action="project-archive" data-id="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Archive ${esc(p.name)}">Archive</button></div>`).join('')}
+    </section>` : ''}${projectsHtml(projects, 'All projects', true)}
+    <section class="card"><details><summary class="card-head" style="cursor:pointer;margin:0"><h2>Archived projects · ${archived.length}</h2></summary>
+      ${archived.length ? archived.map((p) => `<div class="row"><a class="grow" href="#/projects/${esc(p.id)}">${esc(p.name)}</a><button type="button" class="btn small" data-action="project-restore" data-id="${esc(p.id)}" data-name="${esc(p.name)}" aria-label="Restore ${esc(p.name)}">Restore</button></div>`).join('') : '<div class="empty">No archived projects.</div>'}
+    </details></section>`;
 }
 async function viewProject(view, id) {
   const { project: p, tasks, done } = await api('/api/projects/' + encodeURIComponent(id));
@@ -531,22 +535,30 @@ async function viewDaily(view) {
   const set = new Set(h.checks.map((c) => c.habit_id + '|' + c.day));
   const doneIn = (x, ws) => h.checks.filter((c) => c.habit_id === x.id && c.day >= ws && c.day <= addDays(ws, 6)).map((c) => c.day).sort();
   const dailies = h.habits.filter((x) => x.cadence !== 'weekly'), weeklies = h.habits.filter((x) => x.cadence === 'weekly');
+  const categories = [...h.labels.map(x => x.name), 'Unassigned'];
+  const color = category => h.labels.find(x => x.name === category)?.color || '#9397a4';
+  const group = (x) => categories.includes(x.category) ? x.category : 'Unassigned';
+  const today = d.habits;
+  const todayHtml = `<section class="card"><div class="card-head"><h2>Today</h2><span class="muted">${today.filter(x => x.done).length} of ${today.length}</span></div><div class="habit-groups">${categories.filter(category => category !== 'Unassigned' || dailies.some(x => group(x) === category)).map(category => `<div class="habit-group" data-habit-group="${esc(category)}"><h3><span class="habit-dot" style="background:${esc(color(category))}"></span>${esc(category)}${category !== 'Unassigned' ? `<button type="button" class="habit-label-remove" data-action="habit-label-remove" data-name="${esc(category)}" aria-label="Remove ${esc(category)}">×</button>` : ''}</h3>${dailies.filter(x => group(x) === category).map(x => { const item = today.find(t => t.id === x.id); return `<div class="habit-group-item"><button type="button" class="habit-grip" data-id="${esc(x.id)}" data-category="${esc(category)}" aria-label="Move ${esc(x.name)}" title="Drag to another category">⠿</button><label class="chip${item?.done ? ' on' : ''}"><input type="checkbox" class="check" data-action="habit" data-id="${esc(x.id)}"${item?.done ? ' checked' : ''}><span>${esc(x.name)}</span></label><select class="habit-category" data-action="habit-category" data-id="${esc(x.id)}" data-prev="${esc(category)}" aria-label="Category for ${esc(x.name)}">${categories.map(c => `<option${c === category ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></div>`; }).join('') || '<div class="habit-empty">No habits</div>'}</div>`).join('')}</div>${habitStreakHtml(d.habitStreak)}</section>`;
+  const daysThisWeek = Array.from({ length: 7 }, (_, i) => addDays(h.weekStart, i));
+  const commitment = `<section class="card"><div class="card-head"><div><h2>Commitment this week</h2><div class="muted">Daily habits completed / current daily habits</div></div></div><div class="commitment-chart">${daysThisWeek.map((day, i) => { const future = day > h.today; const counts = categories.map(c => dailies.filter(x => group(x) === c && set.has(x.id + '|' + day)).length); const total = counts.reduce((a, b) => a + b, 0); return `<div class="commitment-day"><span>${future ? '—' : `${total} / ${dailies.length}`}</span><div class="commitment-track" aria-label="${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][i]}: ${future ? 'upcoming' : `${total} of ${dailies.length} habits completed`}">${!future && dailies.length ? counts.map((n, j) => `<div class="commitment-segment" style="background:${esc(color(categories[j]))};height:${n / dailies.length * 100}%"></div>`).join('') : ''}</div><span>${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][i]}</span></div>`; }).join('')}</div><p class="muted commitment-note">Past days use today’s active habits and categories. Weekly habits are excluded.</p></section>`;
   const short = (dd) => fmtDay(dd, { month: 'short', day: 'numeric' });
   const name = (x) => `<span style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(x.name)}</span>`;
-  const acts = (x, to) => `<span class="heat-acts"><button type="button" class="mv" data-action="habit-cadence" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-to="${to}" title="Make ${esc(x.name)} a ${to} habit">${to === 'weekly' ? 'Weekly' : 'Daily'}</button><button type="button" class="rm" data-action="habit-remove" data-id="${esc(x.id)}" data-name="${esc(x.name)}" title="Remove ${esc(x.name)} from Daily" aria-label="Remove ${esc(x.name)} from Daily">×</button></span>`;
+  const acts = (x, to) => `<span class="heat-acts"><button type="button" class="mv" data-action="habit-rename" data-id="${esc(x.id)}" data-name="${esc(x.name)}" aria-label="Rename ${esc(x.name)}">Rename</button><button type="button" class="mv" data-action="habit-cadence" data-id="${esc(x.id)}" data-name="${esc(x.name)}" data-to="${to}" title="Make ${esc(x.name)} a ${to} habit">${to === 'weekly' ? 'Weekly' : 'Daily'}</button><button type="button" class="rm" data-action="habit-remove" data-id="${esc(x.id)}" data-name="${esc(x.name)}" title="Remove ${esc(x.name)} from Daily" aria-label="Remove ${esc(x.name)} from Daily">×</button></span>`;
   const editing = !!state.habitEdit;
   view.innerHTML = `<div class="daily-page${editing ? ' editing' : ''}">
     <header class="head"><div><h1>Daily</h1><div class="sub">Daily habits reset every morning, weekly ones every Sunday.</div></div>
       <div class="actions"><button type="button" class="btn small" data-action="habits-edit" aria-pressed="${editing}">${editing ? 'Done' : 'Edit'}</button></div></header>
-    ${habitsHtml(d.habits, 'Today', null, d.habitStreak)}
+    ${todayHtml}${commitment}
     ${d.weekly.length ? `<section class="card"><div class="card-head"><h2>This week</h2><span class="muted">${short(d.weekStart)} – ${short(addDays(d.weekStart, 6))} · ${d.weekly.filter((x) => x.done).length} of ${d.weekly.length}</span></div>
       <div class="chips">${d.weekly.map(weeklyChip).join('')}</div></section>` : ''}
+    <section class="card habit-add"><form class="form-row" data-form="add-habit-label"><label class="sr" for="new-habit-label">New label</label><input class="input" id="new-habit-label" name="name" maxlength="40" placeholder="New label" required><button class="btn">Add label</button></form></section>
     <section class="card habit-add"><form class="form-row" data-form="add-habit"><label class="sr" for="new-habit">New habit</label><input class="input" id="new-habit" name="name" maxlength="80" placeholder="New habit, e.g. Read (20 min)" required>
       <label class="sr" for="new-habit-cadence">How often</label><select class="input" id="new-habit-cadence" name="cadence" style="flex:0 0 120px"><option value="daily">Daily</option><option value="weekly">Weekly</option></select><button class="btn primary">Add habit</button></form></section>
     <section class="card"><div class="card-head"><h2>Last 4 weeks</h2><span class="muted">${short(h.from)} – today</span></div>
-      <div class="table-wrap"><div class="heat">${dailies.map((x) => `${name(x)}${days.map((dd) => `<span class="cell${set.has(x.id + '|' + dd) ? ' on' : ''}" title="${esc(x.name)} · ${short(dd)}"></span>`).join('')}${acts(x, 'weekly')}`).join('')}</div></div></section>
+      <div class="table-wrap"><div class="heat">${dailies.map((x) => `${name(x)}${acts(x, 'weekly')}${days.map((dd) => `<span class="cell${set.has(x.id + '|' + dd) ? ' on' : ''}" title="${esc(x.name)} · ${short(dd)}"></span>`).join('')}`).join('')}</div></div></section>
     ${weeklies.length ? `<section class="card"><div class="card-head"><h2>Weekly · last 12 weeks</h2><span class="muted">Week of ${short(h.weeksFrom)} – this week</span></div>
-      <div class="table-wrap"><div class="heat heat-wk">${weeklies.map((x) => `${name(x)}${weeks.map((ws) => { const on = doneIn(x, ws); return `<span class="cell${on.length ? ' on' : ''}" title="${esc(x.name)} · week of ${short(ws)}${on.length ? ` · done ${fmtDay(on[on.length - 1], { weekday: 'short', month: 'short', day: 'numeric' })}` : ''}"></span>`; }).join('')}${acts(x, 'daily')}`).join('')}</div></div></section>` : ''}
+      <div class="table-wrap"><div class="heat heat-wk">${weeklies.map((x) => `${name(x)}${acts(x, 'daily')}${weeks.map((ws) => { const on = doneIn(x, ws); return `<span class="cell${on.length ? ' on' : ''}" title="${esc(x.name)} · week of ${short(ws)}${on.length ? ` · done ${fmtDay(on[on.length - 1], { weekday: 'short', month: 'short', day: 'numeric' })}` : ''}"></span>`; }).join('')}`).join('')}</div></div></section>` : ''}
   </div>`;
 }
 
@@ -808,6 +820,8 @@ async function viewSpending(view) {
   await renderBudgetApp(view, { api, esc, toast });
 }
 
+const viewKnowledgeUpdates = view => renderKnowledgeUpdates(view, { api, esc, role: CFG.role, tz: CFG.tz });
+
 // ---------- open loops (read-only queries to Obsidian Manager) ----------
 const loopDate = value => new Date(value).toLocaleDateString(undefined, { timeZone: CFG.tz, month: 'short', day: 'numeric', year: 'numeric' });
 async function viewOpenLoops(view) {
@@ -951,14 +965,14 @@ async function viewPancakes(view) {
 }
 
 // ---------- router ----------
-const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, pancakes: viewPancakes, 'open-loops': viewOpenLoops, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
+const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, pancakes: viewPancakes, 'open-loops': viewOpenLoops, 'knowledge-updates': viewKnowledgeUpdates, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
 const render = createPageRenderer(renderPage, $('#view'));
 async function renderPage() {
   state.eatingCleanup?.(); state.eatingCleanup = null;
   if (state.pancakesCleanup) { await state.pancakesCleanup(); state.pancakesCleanup = null; }
   const [, page = '', arg] = location.hash.replace(/^#/, '').split('/');
   $$('.nav a, .tabbar a, .more-panel a').forEach((a) => { const p = a.getAttribute('href').replace(/^#\//, ''); if (p === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'pancakes', 'open-loops', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
+  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'pancakes', 'open-loops', 'knowledge-updates', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
   showMore(false);
   if (page) { state.homeEdit = false; $('#wg-bar').hidden = true; }
   lastRender = Date.now();
@@ -974,11 +988,37 @@ async function renderPage() {
 
 // ---------- actions ----------
 const rerender = () => setTimeout(render, 250);
+async function moveHabitCategory(id, from, to) {
+  if (from === to) return;
+  const set = category => api('/api/habits/' + encodeURIComponent(id), { method: 'PATCH', body: { category } });
+  await set(to);
+  remember(`Moved to ${to}`, () => set(from), () => set(to));
+  await render();
+}
+let habitDrag;
+document.addEventListener('pointerdown', ev => {
+  const grip = ev.target.closest('.daily-page.editing .habit-grip');
+  if (!grip) return;
+  habitDrag = { id: grip.dataset.id, from: grip.dataset.category, pointer: ev.pointerId };
+  grip.setPointerCapture(ev.pointerId);
+});
+document.addEventListener('pointerup', async ev => {
+  if (!habitDrag || habitDrag.pointer !== ev.pointerId) return;
+  const drag = habitDrag; habitDrag = null;
+  const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-habit-group]');
+  if (!target) return;
+  try { await moveHabitCategory(drag.id, drag.from, target.dataset.habitGroup); } catch (e) { toast(e.message); }
+});
+document.addEventListener('pointercancel', () => { habitDrag = null; });
 document.addEventListener('change', async (ev) => {
   const el = ev.target.closest('[data-action]');
   if (!el) return;
   const id = el.dataset.id;
   try {
+    if (el.dataset.action === 'habit-category') {
+      try { await moveHabitCategory(el.dataset.id, el.dataset.prev, el.value); }
+      catch (e) { el.value = el.dataset.prev; throw e; }
+    }
     if (el.dataset.action === 'done') {
       const title = el.closest('.row')?.querySelector('.grow')?.firstChild?.textContent?.trim() || 'task';
       const set = (status) => api('/api/tasks/' + id, { method: 'PATCH', body: { status } });
@@ -1072,15 +1112,36 @@ document.addEventListener('click', async (ev) => {
       await render();
       if (state.projectEdit && !isPhone()) $('#new-project')?.focus();
     }
-    if (a === 'project-delete') {
-      const set = (archived) => api('/api/projects/' + el.dataset.id, { method: 'PATCH', body: { archived } });
+    if (a === 'project-rename' || a === 'habit-rename') {
+      const oldName = el.dataset.name;
+      const name = prompt('New name', oldName)?.trim();
+      if (!name || name === oldName) return;
+      const path = a === 'project-rename' ? '/api/projects/' : '/api/habits/';
+      const set = (value) => api(path + encodeURIComponent(el.dataset.id), { method: 'PATCH', body: { name: value } });
       el.disabled = true;
       try {
-        await set(true);
-        remember(`Deleted ${el.dataset.name}`, () => set(false), () => set(true));
+        await set(name);
+        remember(`Renamed ${oldName}`, () => set(oldName), () => set(name));
         await refreshDash();
         await render();
       } finally { el.disabled = false; }
+    }
+    if (a === 'project-archive' || a === 'project-restore') {
+      const set = (archived) => api('/api/projects/' + el.dataset.id, { method: 'PATCH', body: { archived } });
+      const archived = a === 'project-archive';
+      el.disabled = true;
+      try {
+        await set(archived);
+        remember(`${archived ? 'Archived' : 'Restored'} ${el.dataset.name}`, () => set(!archived), () => set(archived));
+        await refreshDash();
+        await render();
+      } finally { el.disabled = false; }
+    }
+    if (a === 'habit-label-remove') {
+      if (!confirm(`Remove ${el.dataset.name}? Its habits will move to Unassigned.`)) return;
+      el.disabled = true;
+      try { await api('/api/habit-labels', { method: 'DELETE', body: { name: el.dataset.name } }); toast('Label removed; habits moved to Unassigned'); await render(); }
+      finally { el.disabled = false; }
     }
     if (a === 'habits-edit') {
       state.habitEdit = !state.habitEdit;
@@ -1179,6 +1240,12 @@ document.addEventListener('submit', async (ev) => {
       finally { button.disabled = false; }
       return;
     }
+    if (form.dataset.form === 'add-habit-label') {
+      const button = $('button', form); button.disabled = true;
+      try { await api('/api/habit-labels', { method: 'POST', body: { name: f.name } }); toast('Label added'); await render(); }
+      finally { button.disabled = false; }
+      return;
+    }
     if (form.dataset.form === 'add-project') {
       const button = $('button', form);
       button.disabled = true;
@@ -1208,7 +1275,16 @@ document.addEventListener('submit', async (ev) => {
       } finally { button.disabled = false; }
       return;
     }
-    if (form.dataset.form === 'add-task') await api('/api/tasks', { method: 'POST', body: { title: f.title, project_id: f.project_id || null, due_at: f.due || null } });
+    if (form.dataset.form === 'add-task') {
+      const button = ev.submitter; if (button) button.disabled = true;
+      try {
+        const result = await api('/api/tasks', { method: 'POST', body: { title: f.title, project_id: f.project_id || null, due_at: f.due || null } });
+        const set = status => api('/api/tasks/' + result.id, { method: 'PATCH', body: { status } });
+        remember(result.reply || 'Added', () => set('deleted'), () => set('open'));
+        await refreshDash(); await render();
+      } finally { if (button) button.disabled = false; }
+      return;
+    }
     if (form.dataset.form === 'add-inbox') await api('/api/tasks', { method: 'POST', body: { title: f.title, kind: 'inbox' } });
     if (form.dataset.form === 'add-log') await api('/api/garage/logs', { method: 'POST', body: f });
     if (form.dataset.form === 'wish-join') {
@@ -1283,17 +1359,23 @@ $('#quick-form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   const f = Object.fromEntries(new FormData(ev.target));
   const due = f.due ? f.due + (f.time ? 'T' + f.time : '') : null;
+  btn.disabled = true;
   try {
-    if (f.type === 'task' || f.type === 'inbox') await api('/api/tasks', { method: 'POST', body: { title: f.title, kind: f.type, project_id: f.project_id || null, due_at: due } });
+    let taskResult;
+    if (f.type === 'task' || f.type === 'inbox') taskResult = await api('/api/tasks', { method: 'POST', body: { title: f.title, kind: f.type, project_id: f.project_id || null, due_at: due } });
     if (f.type === 'event') {
       if (!f.due) { toast('Pick a date for the event'); return; }
       await api('/api/calendar/events', { method: 'POST', body: { title: f.title, date: f.due, ...(f.time ? { start_time: f.time, ...(f.end ? { end_time: f.end } : {}) } : { all_day: true }) } });
     }
     if (f.type === 'wish') await api('/api/wishlist', { method: 'POST', body: { name: f.title } });
     $('#quick').close();
-    toast(f.type === 'event' ? 'Added to Google Calendar' : 'Added');
+    if (taskResult) {
+      const set = status => api('/api/tasks/' + taskResult.id, { method: 'PATCH', body: { status } });
+      remember(taskResult.reply || 'Added', () => set('deleted'), () => set('open'));
+      await refreshDash();
+    } else toast(f.type === 'event' ? 'Added to Google Calendar' : 'Added');
     render();
-  } catch (e) { toast(e.message); }
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
 });
 document.addEventListener('keydown', (ev) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '');

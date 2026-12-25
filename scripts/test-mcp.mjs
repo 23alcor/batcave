@@ -322,3 +322,56 @@ test('MCP budget tools accept session metadata but only prepare proposals and ex
   const read = await call('get_budget', { session_id, view: 'proposals' }); assert.equal(read.data.proposals.length, 1);
   assert.equal((await call('approve_budget_change', { session_id, id: result.data.proposal_id })).isError, true);
 });
+
+
+test('task forms estimate and schedule the saved row, persisting full duration', async t => {
+  const { env } = setup(t);
+  env.DEV_BYPASS = '1'; env.OPENAI_API_KEY = 'mock';
+  let round = 0, taskId;
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    const output = body.input.filter(x => x.type === 'function_call_output');
+    if (round++ === 0) {
+      const task = env.DB.sql.prepare('SELECT * FROM tasks').get();
+      taskId = task.id;
+      assert.equal(task.due_at, null);
+      return new Response(JSON.stringify({ output: [
+        { type: 'function_call', name: 'find_tasks', arguments: '{}', call_id: 'read' },
+        { type: 'function_call', name: 'find_free_time', arguments: JSON.stringify({ minutes: 120, start_date: '2030-11-25', days: 1, day_start: '11:00', day_end: '17:00' }), call_id: 'free' },
+      ] }));
+    }
+    if (round === 2) {
+      assert.equal(JSON.parse(output.find(x => x.call_id === 'read').output).tasks[0].id, taskId);
+      const free = JSON.parse(output.find(x => x.call_id === 'free').output);
+      assert.ok(free.days[0].free.some(x => x.start <= '14:00' && x.end >= '16:00'));
+      return new Response(JSON.stringify({ output: [
+        { type: 'function_call', name: 'update_task', call_id: 'wrong-task', arguments: JSON.stringify({ task_id: 'unrelated', due_date: '2030-11-25', due_time: '14:00', duration_minutes: 120 }) },
+        { type: 'function_call', name: 'update_task', call_id: 'wrong-time', arguments: JSON.stringify({ task_id: taskId, due_date: '2030-11-25', due_time: '16:00', duration_minutes: 120 }) },
+        { type: 'function_call', name: 'create_task', call_id: 'duplicate', arguments: JSON.stringify({ title: 'Duplicate', project: 'Other' }) },
+        { type: 'function_call', name: 'update_task', call_id: 'save', arguments: JSON.stringify({ task_id: taskId, status: 'open', title: 'Work on the project', move_to: 'task', clear_due_date: false, due_date: '2030-11-25', due_time: '14:00', duration_minutes: 120, notes: 'Keep notes. Estimated first session: 120 minutes.' }) },
+      ] }));
+    }
+    for (const id of ['wrong-task', 'wrong-time', 'duplicate']) assert.ok(JSON.parse(output.find(x => x.call_id === id).output).error, id);
+    return new Response(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'Scheduled a 120-minute first session at 2 PM.' }] }] }));
+  });
+  const post = body => worker.fetch(new Request('https://test.invalid/api/tasks', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), env, {});
+  const response = await post({ title: 'Work on the project', notes: 'Keep notes.' });
+  assert.equal(response.status, 201);
+  assert.match((await response.json()).reply, /120-minute/);
+  const task = env.DB.sql.prepare('SELECT * FROM tasks').get();
+  assert.equal(env.DB.sql.prepare('SELECT count(*) n FROM tasks').get().n, 1);
+  assert.equal(task.due_at, '2030-11-25T14:00');
+  assert.equal(task.duration_minutes, 120);
+  assert.equal(task.date_tbd, 0);
+  assert.match(task.notes, /Keep notes/);
+  // Explicit deadlines and inbox captures never launch automatic planning.
+  await post({ title: 'Deadline', due_at: '2030-11-26' });
+  await post({ title: 'Someday', kind: 'inbox' });
+  assert.equal(round, 3);
+  for (const duration_minutes of [0, -2, 1.5, 1441, '60']) assert.equal((await post({ title: 'Invalid', duration_minutes })).status, 400);
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Offline'); });
+  const failed = await post({ title: 'Saved during outage' });
+  assert.equal(failed.status, 201);
+  assert.match((await failed.json()).reply, /Task saved/);
+  assert.ok(env.DB.sql.prepare("SELECT 1 FROM tasks WHERE title = 'Saved during outage'").get());
+});

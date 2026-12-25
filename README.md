@@ -22,7 +22,7 @@ password. Name it, rename the assistant, and set your time zone in one config fi
   Calendar. Tasks with a time sit in the grid too (tick to finish, drag to reschedule).
 - **Wake-up line** on every day (drag to change one day; click to set a weekday or the default).
 - **Weather** beside the date and in each calendar day header: current conditions and daily highs/lows in Fahrenheit from [Open-Meteo](https://open-meteo.com/), cached for 15 minutes. Allow browser location access to follow your device; coordinates are rounded to two decimals before fetching the forecast. Dates outside the forecast range show a dash.
-- **Projects page**: click **Edit** to add or delete projects. Deleting hides the project, keeps its tasks, and supports Undo / Redo.
+- **Projects page**: click **Edit** to add or archive projects. Archived projects keep their tasks and can be viewed or restored from Archived projects; changes support Undo / Redo.
 - **Inbox history**: Completed and Deleted sections collect tasks across every project, including inbox items. Completing keeps the task; Delete moves it to Deleted with its details intact. Reopen or restore it whenever needed; there is no permanent task deletion or 50-task history cutoff.
 - **Daily page**: daily habits, weekly habits (done once each Sunday–Saturday week) and their history. The streak counts consecutive days when every current daily habit was checked. Today stays open until midnight in your configured time zone; missing any daily habit resets the streak the next day.
 - **Recipes page**: medium cards with an **Add recipe** card. Save a name, time, servings, ingredients and instructions; view or edit a recipe, or permanently remove it after confirmation. Alfred can find, read, add, edit and remove recipes from chat.
@@ -120,6 +120,8 @@ CSV headers are `date,name,amount` with optional `category,id`. Dates are YYYY-M
 Alfred has `get_budget` and `propose_budget_change` in chat and MCP. His writes only prepare **one-record proposals**. Review the exact before/after in Budget → Alfred proposals and approve each yourself. Proposals expire after 24 hours and stale versions are rejected. Archived records live only in Budget → Archive, where you can restore them or confirm permanent deletion of one record. Permanent deletion requires an archived, current-version record with no remaining record or pending-proposal references; it removes the record and its proposals, retains change history for audit, and cannot be undone. Alfred cannot permanently delete records; bulk reset is unavailable. Other edits retain audited, version-checked undo. Category archives are blocked while active records use them. History shows the latest 100 changes; JSON export contains current records plus that displayed history. These safeguards cover budget tools; they do not change Alfred’s existing permissions for other app sections.
 
 Apply migration `0017_budget.sql` through the usual migration command before deploying. It creates budget tables and category names, without importing Notion data or inserting sample expenses. Invited users receive the same schema in their private database automatically.
+
+Tasks added without a due date through the task forms or Quick Add are automatically planned by Alfred when an OpenAI key is configured. He estimates the effort, checks availability and saves a work time on the same task; larger tasks get an estimated first session. Explicit due dates and inbox captures are preserved. If scheduling fails, the task stays saved and the response explains that scheduling did not finish. Estimated durations are stored as `duration_minutes` so future availability checks reserve the full session, with 15-minute buffers. Older timed tasks without a stored duration retain the 30-minute fallback. Apply migration `0020_task_duration.sql` before deploying this change.
 
 ## Alfred command API
 
@@ -462,3 +464,18 @@ The owner's **Open loops** page (`#/open-loops`) queries an external Obsidian Ma
 Add the `LOOP_RELAY` binding and `v3` Durable Object migration from `wrangler.example.jsonc` to an existing install, then deploy. The relay authenticates the manager using `INGEST_TOKEN` in its first frame at `/api/manager/open-loops`; tokens never enter URLs or browser config. Only in-flight read requests/results pass through the relay. Offline managers produce an explicit unavailable message.
 
 Run Obsidian Manager's open-loop service on the vault host. It owns SQLite storage, OpenAI inference, evidence, deduplication and status review. The manager's loopback-only review page handles resolve, let go, reopen and undo. The existing notes bridge can supervise its startup; no inbound tunnel or additional D1 table is required. See the manager's `open-loops/README.md` for setup.
+
+### Knowledge updates
+
+The owner-only **Knowledge updates** page (`#/knowledge-updates`) reads the same
+private `bat-vault` ntfy topic as the vault watcher. Set the Worker secret
+`NTFY_READ_PASSWORD` to the password for the read-only `vault-reader` account using
+`npx wrangler secret put NTFY_READ_PASSWORD`. The credential stays on the Worker;
+invited users and the demo cannot read this feed.
+
+The page shows up to 100 notifications, newest first, from the last 24 hours
+that remain in ntfy's cache. It refreshes on opening the page or pressing Refresh,
+uses one compact table row per file with its change type, name, and folder,
+links existing files to Obsidian,
+and does not keep a separate history database.
+The endpoint uses ntfy's [cached-message polling API](https://docs.ntfy.sh/subscribe/api/).

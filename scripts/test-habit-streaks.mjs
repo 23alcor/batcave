@@ -54,5 +54,5 @@ test('all widget sizes display the shared all-habits streak', () => {
   assert.match(render(7), /All daily habits/);
   assert.match(app, /habitStreakHtml\(d.habitStreak\)/);
   assert.match(app, /habitsHtml\(d.habits, 'Daily', d.weekly, d.habitStreak\)/);
-  assert.match(app, /habitsHtml\(d.habits, 'Today', null, d.habitStreak\)/);
+  assert.match(app.slice(app.indexOf('async function viewDaily('), app.indexOf('async function viewGarage(')), /habitStreakHtml\(d.habitStreak\)/);
 });

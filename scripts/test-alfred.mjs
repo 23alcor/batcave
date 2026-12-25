@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import worker from '../src/worker.js';
-import { chat, processTodo } from '../src/chat.js';
+import { chat, processTodo, makeTools } from '../src/chat.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 const message = (text) => ({ type: 'message', content: [{ type: 'output_text', text }] });
@@ -10,8 +10,8 @@ const request = (path, body, token = 'test-token') => new Request('https://test.
   method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
 
-test('Alfred receives duration clarification guidance and keeps the answer in chat history', async (t) => {
-  const question = 'Roughly how long will this take, or should we plan a first work session?';
+test('Alfred receives estimation guidance and honours a later explicit duration', async (t) => {
+  const question = 'I estimate a 60-minute first work session; you can adjust it.';
   let round = 0;
   const env = { OPENAI_API_KEY: 'mock' };
   const lib = {
@@ -24,8 +24,8 @@ test('Alfred receives duration clarification guidance and keeps the answer in ch
   };
   t.mock.method(globalThis, 'fetch', async (_url, opts) => {
     const body = JSON.parse(opts.body);
-    assert.match(body.instructions, /Use any duration already given in the conversation or task notes/);
-    assert.match(body.instructions, /ask one brief question before calling find_free_time or saving a chosen work time/);
+    assert.match(body.instructions, /use any duration already given in the conversation or task notes/);
+    assert.match(body.instructions, /make a reasonable estimate from the task and context instead of asking how long it will take/);
     assert.match(body.instructions, /do not delay saving an explicitly timed task/);
     assert.match(body.instructions, /do not imply one session will finish a larger task/);
     assert.match(body.instructions, /If no suitable window fits/);
@@ -47,24 +47,39 @@ test('Alfred receives duration clarification guidance and keeps the answer in ch
   assert.equal(second.changed, false, 'A recommendation alone must not create or change a task');
 });
 
-test('one-way to-do API receives an unscheduled fallback for ambiguous durations', async (t) => {
-  let saved;
-  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
-    const { instructions } = JSON.parse(opts.body);
-    assert.match(instructions, /owner cannot answer follow-up questions/);
-    assert.match(instructions, /save it without choosing a work time: preserve any explicit deadline, otherwise use the inbox/);
-    assert.match(instructions, /Duration needs clarification before scheduling/);
-    return json({ output: [message('This task still needs a duration.')] });
-  });
-  const result = await processTodo({ OPENAI_API_KEY: 'mock' }, {
+test('one-way to-do API schedules a vague task with an estimated first session', async (t) => {
+  let saved, round = 0;
+  const env = { OPENAI_API_KEY: 'mock' };
+  const lib = {
     localNow: () => ({ date: '2026-11-11', time: '12:00' }),
-    createTask: async (_env, body) => { saved = body; return json({ id: 'unscheduled' }, 201); },
-  }, { text: 'Work on my project', notes: 'Keep these notes' });
+    addDays: (date) => date,
+    dashboard: async () => ({ allProjects: [] }),
+    events: async () => ({ events: [], deadlines: [] }),
+    createTask: async (_env, body) => { saved = body; return json({ id: 'scheduled' }, 201); },
+  };
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    assert.match(body.instructions, /owner cannot answer follow-up questions/);
+    assert.match(body.instructions, /do not leave a task unscheduled solely because no duration was supplied/);
+    assert.doesNotMatch(body.instructions, /Duration needs clarification before scheduling|ask one brief question before calling find_free_time/);
+    assert.match(body.tools.find(x => x.name === 'find_free_time').parameters.properties.minutes.description, /do not ask for a duration/);
+    if (round++ === 0) return json({ output: [call('list_projects', {}, 'projects'), call('find_free_time', { minutes: 60, start_date: '2026-11-11', days: 1 }, 'slot')] });
+    if (round === 2) {
+      const outputs = body.input.filter(x => x.type === 'function_call_output');
+      const slots = JSON.parse(outputs.find(x => x.call_id === 'slot').output);
+      assert.equal(slots.minutes_needed, 60);
+      assert.ok(slots.days[0].free.some(x => x.start <= '14:00' && x.end >= '15:00'));
+      return json({ output: [call('create_task', { title: 'Work on my project', project: 'Other', due_date: '2026-11-11', due_time: '14:00', notes: 'Keep these notes\nEstimated first work session: 60 minutes' }, 'save')] });
+    }
+    return json({ output: [message('Scheduled in Other today at 2 PM, with an estimated 60-minute first work session.')] });
+  });
+  const result = await processTodo(env, lib, { text: 'Work on my project', notes: 'Keep these notes' });
   assert.equal(result.status, 200);
-  assert.equal(saved.kind, 'inbox');
-  assert.equal(saved.due_at, undefined);
-  assert.equal(saved.notes, 'Keep these notes');
-  assert.match(result.body.reply, /needs a duration/);
+  assert.equal(saved.kind, 'task');
+  assert.equal(saved.due_at, '2026-11-11T14:00');
+  assert.match(saved.notes, /Keep these notes\nEstimated first work session: 60 minutes/);
+  assert.equal(result.body.handled_by, 'alfred');
+  assert.match(result.body.reply, /estimated 60-minute first work session/);
 });
 
 test('preview visitors cannot call Alfred, including when the local owner bypass is enabled', async (t) => {
@@ -425,4 +440,34 @@ test('Alfred retains task date and calendar add/edit/remove tools', async (t) =>
   assert.equal((await response.json()).actions.length, 3);
   assert.deepEqual(writes.map(x => x[0]), ['add', 'edit', 'remove']);
   assert.equal(writes[1][1].date, '2026-11-08');
+});
+
+
+test('availability reserves the full task duration, buffers events and honours waking up', async () => {
+  const tools = makeTools({}, {
+    localNow: () => ({ date: '2026-11-23', time: '07:00' }),
+    addDays: (d, n) => new Date(Date.parse(d) + n * 864e5).toISOString().slice(0, 10),
+    events: async () => ({ source: 'google', wake: { '2026-11-24': { time: '10:00' } },
+      events: [{ title: 'Class', start: '2026-11-24T13:00', end: '2026-11-24T14:00' }],
+      deadlines: [{ id: 'study', day: '2026-11-24', title: 'Study', due_at: '2026-11-24T11:00', duration_minutes: 120 }],
+    }),
+  }, []);
+  const result = await tools.find_free_time({ minutes: 60, start_date: '2026-11-24', days: 1, day_start: '08:00', day_end: '17:00' });
+  assert.deepEqual(result.days[0].free, [{ start: '14:15', end: '17:00', minutes: 165 }]);
+  assert.ok(result.days[0].events.includes('11:00-13:00 task: Study'));
+  const morning = await tools.find_free_time({ minutes: 10, start_date: '2026-11-24', days: 1, day_start: '08:00', day_end: '11:00' });
+  assert.deepEqual(morning.days[0].free, [{ start: '10:30', end: '10:45', minutes: 15 }]);
+});
+
+test('availability never silently shortens a session and surfaces calendar failures', async () => {
+  const tools = makeTools({}, {
+    localNow: () => ({ date: '2026-11-23', time: '12:00' }), addDays: d => d,
+    events: async () => ({ events: [], deadlines: [], calendarError: 'Google unavailable' }),
+  }, []);
+  for (const minutes of [0, -1, 1.5, 1441, '60']) await assert.rejects(tools.find_free_time({ minutes }), /minutes must be an integer/);
+  for (const time of ['25:00', '12:99', '8:00']) await assert.rejects(tools.find_free_time({ minutes: 60, day_start: time }), /day_start must be HH:MM/);
+  const result = await tools.find_free_time({ minutes: 700, days: 1 });
+  assert.equal(result.minutes_needed, 700);
+  assert.deepEqual(result.days[0].free, []);
+  assert.equal(result.calendar_error, 'Google unavailable');
 });

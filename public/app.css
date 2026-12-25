@@ -298,8 +298,8 @@ th { font-size: 12px; font-weight: 600; color: var(--muted); border-top: 0; }
 .daily-page { display: flex; flex-direction: column; gap: inherit; min-width: 0; }
 /* Daily page: the Daily/Weekly switch and × only show after tapping Edit */
 .heat-acts { display: none; align-items: center; gap: 2px; margin-left: 6px; }
-.daily-page.editing .heat { grid-template-columns: 160px repeat(28, minmax(10px, 1fr)) max-content; }
-.daily-page.editing .heat.heat-wk { grid-template-columns: 160px repeat(12, minmax(18px, 1fr)) max-content; }
+.daily-page.editing .heat { grid-template-columns: 160px max-content repeat(28, minmax(10px, 1fr)); }
+.daily-page.editing .heat.heat-wk { grid-template-columns: 160px max-content repeat(12, minmax(18px, 1fr)); }
 .daily-page.editing .heat-acts { display: inline-flex; }
 .daily-page:not(.editing) .habit-add { display: none; }
 .heat-acts .rm { margin-left: 0; }
@@ -806,6 +806,52 @@ body[data-preview] #ask-btn, body[data-preview] #ask-fab, body[data-preview] #ch
 
 .loop-filters{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}.loop-filters .btn{flex-shrink:0}
 @media(max-width:820px){.loop-head{padding-inline:2px}}
+
+.knowledge-message{overflow-wrap:anywhere}
+.knowledge-table{table-layout:fixed}
+.knowledge-table th{text-transform:none;letter-spacing:normal}
+.knowledge-table th:first-child{width:180px}
+.knowledge-table th:nth-child(3){width:24%}
+.knowledge-path{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.knowledge-table td{vertical-align:top;overflow-wrap:anywhere}
+.knowledge-table time{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.knowledge-table summary{cursor:pointer;min-height:24px}
+.knowledge-message{margin:12px 0 0;line-height:1.6}
+@media(max-width:640px){
+  .knowledge-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .knowledge-table tr{display:grid;grid-template-columns:1fr;gap:8px;padding:12px 0;border-bottom:1px solid var(--line)}
+  .knowledge-table td{display:block;padding:0;border:0}
+  .knowledge-table td:last-child{grid-column:1/-1}
+  .knowledge-table td:last-child>a{display:inline-flex;align-items:center;min-height:44px}
+  .knowledge-table summary{display:flex;align-items:center;min-height:44px}
+}
+
+/* Daily habit categories and commitment */
+.habit-groups { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:16px; }
+.habit-group { min-width:0; padding:8px 4px; }
+.habit-group h3 { display:flex; align-items:center; gap:7px; font-size:14px; margin:0 0 10px; }
+.habit-dot { width:9px; height:9px; border-radius:50%; flex:none; }
+.habit-dot.chores,.commitment-segment.chores { background:#df9c55; }
+.habit-dot.skills,.commitment-segment.skills { background:#8583ff; }
+.habit-dot.career,.commitment-segment.career { background:#5cb792; }
+.habit-dot.unassigned,.commitment-segment.unassigned { background:#9397a4; }
+.habit-group-item { display:flex; align-items:center; gap:5px; margin:7px 0; min-width:0; }
+.habit-group-item .chip { min-width:0; }
+.habit-group-item .chip span { overflow:hidden; text-overflow:ellipsis; }
+.habit-empty { color:var(--muted); font-size:12px; }
+.habit-label-remove { display:none; margin-left:auto; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:18px; }
+.daily-page.editing .habit-label-remove { display:block; }
+.habit-grip,.habit-category { display:none; }
+.daily-page.editing .habit-grip { display:block; border:0; background:transparent; color:var(--muted); cursor:grab; touch-action:none; padding:5px; font-size:18px; }
+.daily-page.editing .habit-category { display:block; min-width:0; max-width:92px; font-size:11px; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:5px; }
+.daily-page.editing .habit-group { outline:1px dashed var(--line); border-radius:6px; }
+.commitment-chart { display:flex; align-items:end; gap:12px; height:170px; margin-top:16px; }
+.commitment-day { display:flex; flex:1; min-width:0; align-items:center; flex-direction:column; justify-content:end; gap:6px; font-size:12px; color:var(--muted); }
+.commitment-track { display:flex; flex-direction:column-reverse; height:110px; width:100%; max-width:46px; background:var(--line2); border-radius:4px; overflow:hidden; }
+.commitment-segment { flex:none; width:100%; }
+.commitment-note { margin:12px 0 0; font-size:12px; }
+@media(max-width:800px) { .habit-groups { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:480px) { .habit-groups { grid-template-columns:1fr; } .commitment-chart { gap:5px; } }
 
 /* Pancakes nightly journal */
 .pancakes-page { max-width: 1100px; margin: 0 auto; }
