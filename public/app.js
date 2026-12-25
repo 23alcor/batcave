@@ -2228,10 +2228,45 @@ let theme = 'auto';
 try { theme = localStorage.getItem('batcave-theme') || 'auto'; if (!THEMES.includes(theme)) theme = 'auto'; } catch { /* storage unavailable */ }
 applyTheme(theme);
 
+// Section visibility affects navigation only; routes and their data stay available.
+const SECTIONS_KEY = 'batcave-hidden-sections';
+let hiddenSections = new Set();
+try {
+  const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY) || '[]');
+  if (Array.isArray(saved)) hiddenSections = new Set(saved.filter((item) => typeof item === 'string'));
+} catch { /* storage unavailable or invalid */ }
+function applySectionVisibility() {
+  $$('.nav a, .tabbar a, .more-panel a').forEach((link) => {
+    link.hidden = hiddenSections.has(link.getAttribute('href'));
+  });
+}
+function renderSectionSettings() {
+  const list = $('#set-sections');
+  list.replaceChildren();
+  $$('.nav a').forEach((link) => {
+    if (link.hasAttribute('data-owner-only') && CFG.role !== 'owner') return;
+    const label = document.createElement('label');
+    label.className = 'set-row';
+    const name = document.createElement('span');
+    name.textContent = link.childNodes[0].textContent.trim();
+    const input = document.createElement('input');
+    input.type = 'checkbox'; input.className = 'check';
+    input.value = link.getAttribute('href'); input.checked = !hiddenSections.has(input.value);
+    input.addEventListener('change', () => {
+      if (input.checked) hiddenSections.delete(input.value); else hiddenSections.add(input.value);
+      try { localStorage.setItem(SECTIONS_KEY, JSON.stringify([...hiddenSections])); } catch { /* storage unavailable */ }
+      applySectionVisibility();
+    });
+    label.append(name, input); list.append(label);
+  });
+}
+applySectionVisibility();
+
 // ---------- settings (bottom-left, or More on a phone) ----------
 function openSettings() {
   showMore(false);
   $('#set-sidebar').checked = !sidebarHidden();
+  renderSectionSettings();
   $('#settings').showModal();
   if (CFG.role === 'friend') loadProfile(); else if (CFG.role === 'owner') loadFriends();
 }
@@ -2318,7 +2353,7 @@ function showMore(open) {
   if (sheet.hidden === !open) return;
   sheet.hidden = !open;
   $('#tab-more').setAttribute('aria-expanded', String(open));
-  if (open) $('a', sheet).focus(); else if (document.activeElement && sheet.contains(document.activeElement)) $('#tab-more').focus();
+  if (open) $('a:not([hidden]), button', sheet).focus(); else if (document.activeElement && sheet.contains(document.activeElement)) $('#tab-more').focus();
 }
 $('#tab-more').addEventListener('click', () => showMore($('#more-sheet').hidden));
 $('#more-sheet').addEventListener('click', (ev) => { if (ev.target.closest('[data-more-close]')) showMore(false); });

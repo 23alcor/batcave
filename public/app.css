@@ -806,3 +806,7 @@ body[data-preview] #ask-btn, body[data-preview] #ask-fab, body[data-preview] #ch
 
 .loop-filters{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}.loop-filters .btn{flex-shrink:0}
 @media(max-width:820px){.loop-head{padding-inline:2px}}
+
+/* Hidden navigation links must stay hidden where navigation uses flex display. */
+.nav a[hidden], .tabbar a[hidden], .more-panel a[hidden] { display: none; }
+#set-sections label { cursor: pointer; }
