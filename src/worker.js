@@ -584,6 +584,17 @@ async function api(req, env, url, ctx) {
   if (path === '/api/open-loops') return openLoopsApi(req, env, url);
   if (path === '/api/transcripts' || path.startsWith('/api/transcripts/')) return (await transcriptsApi(req, env, url, ctx)) || bad('not found', 404);
   if (path.startsWith('/api/google/') || path.startsWith('/api/calendar/')) return googleApi(req, env, url, path, m);
+  if (path === '/api/pancakes' && m === 'GET') {
+    const { results } = await env.DB.prepare('SELECT day, content, updated_at FROM pancakes_notes ORDER BY day DESC').all();
+    return json({ today: localNow().date, notes: results });
+  }
+  if (path === '/api/pancakes' && m === 'PUT') {
+    const data = await body(req), today = localNow().date;
+    if (data.day !== today) return bad('Only today’s note can be edited', 403);
+    if (typeof data.content !== 'string' || data.content.length > 100000) return bad('Note must be text under 100,000 characters');
+    await env.DB.prepare('INSERT INTO pancakes_notes (day, content, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(day) DO UPDATE SET content = excluded.content, updated_at = CURRENT_TIMESTAMP').bind(today, data.content).run();
+    return json({ ok: true, today });
+  }
   if (path === '/api/dashboard' && m === 'GET') return json(await dashboard(env));
   if (path === '/api/home/layout' && m === 'PUT') return saveLayout(env, await body(req));
   if (path === '/api/wake' && m === 'GET') return json(await wakeConfig(env));

@@ -13,10 +13,12 @@ import m12 from '../migrations/0012_wishlist_media.sql';
 import m14 from '../migrations/0014_vault_notes.sql';
 import m17 from '../migrations/0017_budget.sql';
 import m18 from '../migrations/0018_wishlist_added_by.sql';
+import m20 from '../migrations/0020_task_duration.sql';
+import m21 from '../migrations/0021_pancakes.sql';
 
 // Per-user schema, applied in order. A new migration that changes per-user tables goes here too (append only).
 // 0002 (login lockout) and 0008 (accounts) are install-wide and stay in D1.
-const MIGRATIONS = [m1, m3, m4, m5, m6, m7, m9, m12, m14, m17, m18];
+const MIGRATIONS = [m1, m3, m4, m5, m6, m7, m9, m12, m14, m17, m18, m20, m21];
 
 export class UserDB extends DurableObject {
   constructor(ctx, env) {

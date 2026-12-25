@@ -807,6 +807,29 @@ body[data-preview] #ask-btn, body[data-preview] #ask-fab, body[data-preview] #ch
 .loop-filters{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px}.loop-filters .btn{flex-shrink:0}
 @media(max-width:820px){.loop-head{padding-inline:2px}}
 
+/* Pancakes nightly journal */
+.pancakes-page { max-width: 1100px; margin: 0 auto; }
+.pancakes-page .head { margin-bottom: 32px; }
+.pancakes-page .head h1 { font-size: clamp(36px, 5vw, 54px); letter-spacing: -.04em; margin: 8px 0; }
+.pancakes-eyebrow, .pancakes-history-title, .pancakes-label { color: #b98556; font-size: 11px; font-weight: 700; letter-spacing: .15em; }
+.pancakes-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 28px; align-items: start; }
+.pancakes-history { display: grid; gap: 8px; }
+.pancakes-history-title { margin: 0 10px 10px; }
+.pancakes-day { display: grid; gap: 5px; text-align: left; padding: 14px; border: 1px solid transparent; border-radius: 12px; background: transparent; color: inherit; cursor: pointer; }
+.pancakes-day span { opacity: .6; font-size: 12px; }
+.pancakes-day.active { background: color-mix(in srgb, #b98556 12%, transparent); border-color: color-mix(in srgb, #b98556 25%, transparent); }
+.pancakes-paper { border: 1px solid var(--border, #ddd); border-radius: 18px; padding: clamp(24px, 4vw, 44px); min-height: 480px; background: var(--card, transparent); }
+.pancakes-paper h2 { font-size: 27px; letter-spacing: -.03em; margin: 12px 0; }
+.pancakes-prompt { text-align: center; padding: 60px 0 30px; }
+.pancakes-prompt p { opacity: .65; margin-bottom: 24px; }
+.pancakes-moon { font-size: 42px; color: #b98556; }
+.pancakes-paper textarea { display: block; width: 100%; min-height: 300px; resize: vertical; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; line-height: 1.8; margin-top: 30px; }
+.pancakes-actions { display: flex; align-items: center; justify-content: space-between; gap: 15px; border-top: 1px solid var(--border, #ddd); padding-top: 18px; }
+.pancakes-actions span { font-size: 12px; opacity: .7; }
+@media (max-width: 700px) { .pancakes-layout { grid-template-columns: 1fr; } .pancakes-history { display: flex; overflow-x: auto; } .pancakes-history-title { display: none; } .pancakes-day { min-width: 145px; } .pancakes-paper { min-height: 400px; } }
+
+.pancakes-clock { color: #b98556; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 /* Hidden navigation links must stay hidden where navigation uses flex display. */
 .nav a[hidden], .tabbar a[hidden], .more-panel a[hidden] { display: none; }
 #set-sections label { cursor: pointer; }

@@ -904,14 +904,61 @@ async function viewSession(view, id) {
   tsPoll(t.status === 'new' || t.status === 'summarizing');
 }
 
+// ---------- Pancakes ----------
+async function viewPancakes(view) {
+  const data = await api('/api/pancakes');
+  const updateClock = () => { const clock = view.querySelector('#pancakes-clock'); if (clock) clock.textContent = new Intl.DateTimeFormat('en-US', { timeZone: CFG.tz, hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(new Date()); };
+  let selected = data.today;
+  let notes = data.notes;
+  let saved = notes.find(n => n.day === data.today)?.content ?? '';
+  let draft = saved, pending = false, timer, inFlight = null, stopped = false, detached = false, saveError = '';
+  const status = () => { const el = view.querySelector('#pancake-status'); if (el) el.textContent = saveError ? 'Could not save. Retrying…' : pending ? 'Saving…' : 'Saved automatically'; };
+  const flush = async () => {
+    clearTimeout(timer);
+    if (inFlight) { await inFlight; if (!pending || saveError) return; }
+    if (!pending) return;
+    const text = draft;
+    inFlight = api('/api/pancakes', { method: 'PUT', body: { day: data.today, content: text } });
+    try {
+      await inFlight; saved = text; pending = draft !== saved; saveError = '';
+      notes = [{ day: data.today, content: draft }, ...notes.filter(n => n.day !== data.today)];
+    } catch (error) { saveError = error.message; }
+    finally { inFlight = null; status(); }
+    if (!pending && detached) window.removeEventListener('beforeunload', beforeUnload);
+    if (pending && !stopped) timer = setTimeout(flush, saveError ? 3000 : 0);
+  };
+  const beforeUnload = event => { if (pending) { event.preventDefault(); event.returnValue = ''; } };
+  window.addEventListener('beforeunload', beforeUnload);
+  const draw = () => {
+    const note = notes.find(n => n.day === selected);
+    const isToday = selected === data.today;
+    view.innerHTML = `<div class="pancakes-page"><header class="head"><div><div class="pancakes-eyebrow">A LITTLE SPACE TO REFLECT</div><h1>Pancakes</h1></div><time id="pancakes-clock" class="pancakes-clock" aria-label="Current time"></time></header>
+      <div class="pancakes-layout"><aside class="pancakes-history"><div class="pancakes-history-title">YOUR NOTES</div><button class="pancakes-day ${isToday ? 'active' : ''}" data-pancake-day="${data.today}"><strong>Today</strong><span>${esc(fmtDay(data.today, { month: 'long', day: 'numeric' }))}</span></button>${notes.filter(n => n.day !== data.today).map(n => `<button class="pancakes-day ${selected === n.day ? 'active' : ''}" data-pancake-day="${esc(n.day)}"><strong>${esc(fmtDay(n.day, { weekday: 'long' }))}</strong><span>${esc(fmtDay(n.day, { month: 'long', day: 'numeric', year: 'numeric' }))}</span></button>`).join('')}</aside>
+      <section class="pancakes-paper"><div class="pancakes-label">${isToday ? 'TONIGHT’S CHECK-IN' : 'PAST CHECK-IN · READ ONLY'}</div><h2>${esc(fmtDay(selected, { weekday: 'long', month: 'long', day: 'numeric' }))}</h2>${isToday && !note ? `<div class="pancakes-prompt"><div class="pancakes-moon">☾</div><h3>Make a little room for today.</h3><button class="btn primary" id="pancake-start">Start today’s note</button></div>` : `<p class="muted">${isToday ? 'Take your time. This space is yours.' : 'A little snapshot from this day.'}</p><textarea id="pancake-content" aria-label="${isToday ? 'Today’s check-in' : 'Past check-in'}" maxlength="100000" ${isToday ? '' : 'readonly'} placeholder="What’s on your mind tonight?">${esc(note?.content || '')}</textarea>${isToday ? '<div class="pancakes-actions"><span id="pancake-status" role="status">Saved automatically</span></div>' : ''}`}</section></div></div>`;
+    updateClock();
+    status();
+    view.querySelectorAll('[data-pancake-day]').forEach(button => button.addEventListener('click', () => { selected = button.dataset.pancakeDay; draw(); }));
+    view.querySelector('#pancake-start')?.addEventListener('click', () => { notes = [{ day: data.today, content: '' }, ...notes]; draw(); view.querySelector('#pancake-content').focus(); });
+    if (isToday) view.querySelector('#pancake-content')?.addEventListener('input', event => {
+      draft = event.target.value; pending = draft !== saved || !!inFlight;
+      notes = [{ day: data.today, content: draft }, ...notes.filter(n => n.day !== data.today)];
+      saveError = ''; status(); clearTimeout(timer); timer = setTimeout(flush, 500);
+    });
+  };
+  draw();
+  const clockTimer = setInterval(updateClock, 1000);
+  state.pancakesCleanup = async () => { clearInterval(clockTimer); detached = true; stopped = true; await flush(); if (!pending) window.removeEventListener('beforeunload', beforeUnload); else { stopped = false; timer = setTimeout(flush, 3000); } };
+}
+
 // ---------- router ----------
-const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, 'open-loops': viewOpenLoops, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
+const ROUTES = { '': viewCommand, deadlines: viewDeadlines, inbox: viewInbox, projects: viewProjects, daily: viewDaily, pancakes: viewPancakes, 'open-loops': viewOpenLoops, sessions: viewSessions, garage: viewGarage, wishlist: viewWishlist, spending: viewSpending, recipes: viewRecipes, eating: viewEating };
 const render = createPageRenderer(renderPage, $('#view'));
 async function renderPage() {
   state.eatingCleanup?.(); state.eatingCleanup = null;
+  if (state.pancakesCleanup) { await state.pancakesCleanup(); state.pancakesCleanup = null; }
   const [, page = '', arg] = location.hash.replace(/^#/, '').split('/');
   $$('.nav a, .tabbar a, .more-panel a').forEach((a) => { const p = a.getAttribute('href').replace(/^#\//, ''); if (p === page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'open-loops', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
+  $('#tab-more').classList.toggle('on', ['projects', 'sessions', 'pancakes', 'open-loops', 'garage', 'wishlist', 'spending', 'recipes', 'eating'].includes(page));
   showMore(false);
   if (page) { state.homeEdit = false; $('#wg-bar').hidden = true; }
   lastRender = Date.now();
